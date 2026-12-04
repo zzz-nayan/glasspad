@@ -1,0 +1,10 @@
+target/
+**/*.rs.bk
+*.pdb
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+.idea/
+.vscode/
+*.iml

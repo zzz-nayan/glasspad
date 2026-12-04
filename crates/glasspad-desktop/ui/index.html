@@ -1,0 +1,63 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Glasspad</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <main class="container">
+    <header class="header">
+      <div>
+        <h1>Glasspad</h1>
+        <p class="subtitle">Low-latency virtual gamepad</p>
+      </div>
+      <span id="status-badge" class="badge disconnected">Waiting</span>
+    </header>
+
+    <section class="card">
+      <div class="row">
+        <span class="label">LAN IPv4</span>
+        <strong id="lan-ip">—</strong>
+      </div>
+      <div class="row">
+        <span class="label">Port</span>
+        <strong id="port">5555</strong>
+      </div>
+      <div class="row">
+        <span class="label">Target Mode</span>
+        <strong id="mode">Xbox 360</strong>
+      </div>
+      <div class="row">
+        <span class="label">ViGEmBus</span>
+        <strong id="vigem">—</strong>
+      </div>
+      <div class="row">
+        <span class="label">Client</span>
+        <strong id="client">—</strong>
+      </div>
+    </section>
+
+    <section class="card visualizer">
+      <h2>Live Input</h2>
+      <div class="sticks">
+        <div class="stick-box">
+          <div class="stick-area"><div id="ls-dot" class="stick-dot"></div></div>
+          <span>Left Stick</span>
+        </div>
+        <div class="stick-box">
+          <div class="stick-area"><div id="rs-dot" class="stick-dot"></div></div>
+          <span>Right Stick</span>
+        </div>
+      </div>
+      <div class="triggers">
+        <div>L2: <span id="l2-val">0</span></div>
+        <div>R2: <span id="r2-val">0</span></div>
+        <div>Buttons: <span id="btn-mask">0x0000</span></div>
+      </div>
+    </section>
+  </main>
+  <script src="app.js"></script>
+</body>
+</html>
