@@ -1,45 +1,607 @@
 const invoke = window.__TAURI__?.core?.invoke;
+const appWindow = window.__TAURI__?.window?.getCurrentWindow?.();
 
-function updateStick(dotId, x, y) {
-  const dot = document.getElementById(dotId);
-  if (!dot) return;
-  const nx = Math.max(-1, Math.min(1, x / 32767));
-  const ny = Math.max(-1, Math.min(1, y / 32767));
-  const px = 50 + nx * 40;
-  const py = 50 - ny * 40;
-  dot.style.left = `${px}%`;
-  dot.style.top = `${py}%`;
+const navControllerBtn = document.getElementById("nav-controller-btn");
+const navSettingsBtn = document.getElementById("nav-settings-btn");
+const menuAdbBtn = document.getElementById("menu-adb-btn");
+const menuRumbleBtn = document.getElementById("menu-rumble-btn");
+const secPillBtn = document.getElementById("sec-pill-btn");
+const secPillText = document.getElementById("sec-pill-text");
+
+const controllerView = document.getElementById("controller-view");
+const settingsView = document.getElementById("settings-view");
+const settingsTabs = Array.from(document.querySelectorAll(".settings-tab"));
+const tabPanes = {
+  security: document.getElementById("tab-security"),
+  devices: document.getElementById("tab-devices"),
+  mapping: document.getElementById("tab-mapping"),
+};
+
+const modeFreeBtn = document.getElementById("mode-free-btn");
+const modeEncryptedBtn = document.getElementById("mode-encrypted-btn");
+const modeDescription = document.getElementById("mode-description");
+const pairingPanel = document.getElementById("pairing-panel");
+const qrContainer = document.getElementById("qr-container");
+const pairingCodeDisplay = document.getElementById("pairing-code-display");
+const codeExpiryText = document.getElementById("code-expiry-text");
+const pairEndpointText = document.getElementById("pair-endpoint-text");
+const rotateCodeBtn = document.getElementById("rotate-code-btn");
+const copyUriBtn = document.getElementById("copy-uri-btn");
+
+const devicesCountBadge = document.getElementById("devices-count-badge");
+const devicesList = document.getElementById("devices-list");
+
+const presetSelect = document.getElementById("preset-select");
+const deadzoneRange = document.getElementById("deadzone-range");
+const deadzoneVal = document.getElementById("deadzone-val");
+const targetModeSelect = document.getElementById("target-mode-select");
+const errBanner = document.getElementById("err-banner");
+
+const approvalModal = document.getElementById("approval-modal");
+const approvalDeviceName = document.getElementById("approval-device-name");
+const approvalDeviceMeta = document.getElementById("approval-device-meta");
+const approvalCustomVal = document.getElementById("approval-custom-val");
+const approvalCustomUnit = document.getElementById("approval-custom-unit");
+
+let currentAdb = false;
+let currentPairUri = "";
+let lastQrSvg = "";
+let lastDevicesSig = "";
+let activePairId = null;
+
+const BTN = {
+  DPAD_UP: 1 << 0,
+  DPAD_DOWN: 1 << 1,
+  DPAD_LEFT: 1 << 2,
+  DPAD_RIGHT: 1 << 3,
+  START: 1 << 4,
+  BACK: 1 << 5,
+  L3: 1 << 6,
+  R3: 1 << 7,
+  L1: 1 << 8,
+  R1: 1 << 9,
+  GUIDE: 1 << 10,
+  CAPTURE: 1 << 11,
+  SOUTH: 1 << 12,
+  EAST: 1 << 13,
+  WEST: 1 << 14,
+  NORTH: 1 << 15,
+};
+
+function switchView(view) {
+  const showSettings = view === "settings";
+  controllerView.classList.toggle("hidden", showSettings);
+  settingsView.classList.toggle("hidden", !showSettings);
+  navControllerBtn.classList.toggle("active", !showSettings);
+  navSettingsBtn.classList.toggle("active", showSettings);
+}
+
+function switchSettingsTab(tabName) {
+  for (const btn of settingsTabs) {
+    btn.classList.toggle("active", btn.dataset.tab === tabName);
+  }
+  for (const [key, pane] of Object.entries(tabPanes)) {
+    pane.classList.toggle("hidden", key !== tabName);
+  }
+}
+
+navControllerBtn.addEventListener("click", () => switchView("controller"));
+navSettingsBtn.addEventListener("click", () => switchView("settings"));
+secPillBtn.addEventListener("click", () => {
+  switchView("settings");
+  switchSettingsTab("security");
+});
+
+for (const btn of settingsTabs) {
+  btn.addEventListener("click", () => switchSettingsTab(btn.dataset.tab));
+}
+
+function showError(msg) {
+  if (!msg) {
+    errBanner.classList.add("hidden");
+    errBanner.textContent = "";
+  } else {
+    errBanner.classList.remove("hidden");
+    errBanner.textContent = msg;
+  }
+}
+
+function setGroupPressed(id, active) {
+  const el = document.getElementById(id);
+  if (el) el.classList.toggle("pressed", active);
+}
+
+function updateStick(knobId, ringId, x, y, clicked) {
+  const knob = document.getElementById(knobId);
+  const ring = document.getElementById(ringId);
+  if (knob) {
+    const nx = Math.max(-1, Math.min(1, x / 32767));
+    const ny = Math.max(-1, Math.min(1, y / 32767));
+    knob.setAttribute("cx", String((nx * 18).toFixed(1)));
+    knob.setAttribute("cy", String((-ny * 18).toFixed(1)));
+    knob.classList.toggle("active", Math.hypot(nx, ny) > 0.05 || clicked);
+  }
+  if (ring) {
+    ring.classList.toggle("clicked", clicked);
+  }
+}
+
+function applyControllerModel(isDs4) {
+  const slotLs = document.getElementById("slot-ls");
+  const slotDpad = document.getElementById("slot-dpad");
+  const touchpadGroup = document.getElementById("svg-touchpad-group");
+
+  if (isDs4) {
+    slotDpad.setAttribute("transform", "translate(148, 148)");
+    slotLs.setAttribute("transform", "translate(222, 212)");
+    touchpadGroup.classList.remove("hidden");
+  } else {
+    slotLs.setAttribute("transform", "translate(148, 148)");
+    slotDpad.setAttribute("transform", "translate(222, 212)");
+    touchpadGroup.classList.add("hidden");
+  }
+
+  document.getElementById("lbl-lb").textContent = isDs4 ? "L1" : "LB";
+  document.getElementById("lbl-rb").textContent = isDs4 ? "R1" : "RB";
+  document.getElementById("lbl-back").textContent = isDs4 ? "CREATE" : "VIEW";
+  document.getElementById("lbl-start").textContent = isDs4 ? "OPT" : "MENU";
+  document.getElementById("lbl-guide").textContent = isDs4 ? "PS" : "XB";
+  document.getElementById("lbl-capture").textContent = isDs4 ? "TOUCH" : "SHARE";
+  document.getElementById("lbl-north").textContent = isDs4 ? "△" : "Y";
+  document.getElementById("lbl-west").textContent = isDs4 ? "□" : "X";
+  document.getElementById("lbl-east").textContent = isDs4 ? "○" : "B";
+  document.getElementById("lbl-south").textContent = isDs4 ? "✕" : "A";
+}
+
+function formatCode(code) {
+  if (!code || code.length !== 6) return code || "------";
+  return `${code.slice(0, 3)} ${code.slice(3)}`;
+}
+
+function formatCountdown(secs) {
+  if (secs == null) return "";
+  if (secs <= 0) return "Expired";
+  if (secs >= 86400) {
+    const d = Math.floor(secs / 86400);
+    const h = Math.floor((secs % 86400) / 3600);
+    return h > 0 ? `${d}d ${h}h left` : `${d}d left`;
+  }
+  if (secs >= 3600) {
+    const h = Math.floor(secs / 3600);
+    const m = Math.floor((secs % 3600) / 60);
+    return m > 0 ? `${h}h ${m}m left` : `${h}h left`;
+  }
+  const m = Math.floor(secs / 60);
+  const s = secs % 60;
+  return m > 0 ? `${m}m ${s}s left` : `${s}s left`;
+}
+
+function escapeHtml(str) {
+  return String(str)
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;");
+}
+
+function renderTrustedDevices(sec) {
+  const devices = sec.trusted_devices || [];
+  devicesCountBadge.textContent = String(devices.length);
+
+  const sig = JSON.stringify(
+    devices.map((d) => [d.device_id, d.enabled, d.active, d.expired, d.duration_label, d.last_ip])
+  );
+  if (sig === lastDevicesSig) {
+    // Update live countdown labels in-place without destroying focus on inputs
+    for (const d of devices) {
+      const remEl = document.getElementById(`rem-${d.device_id}`);
+      if (remEl) {
+        remEl.textContent = d.remaining_secs != null ? formatCountdown(d.remaining_secs) : "Never expires";
+      }
+    }
+    return;
+  }
+  lastDevicesSig = sig;
+
+  if (devices.length === 0) {
+    devicesList.innerHTML =
+      '<div class="glass-card empty-state">No trusted devices saved yet. Switch to Encrypted mode and pair your phone.</div>';
+    return;
+  }
+
+  devicesList.innerHTML = devices
+    .map((d) => {
+      const statusBadge = !d.enabled
+        ? "Disabled"
+        : d.expired
+          ? "Expired"
+          : d.active
+            ? "Connected"
+            : "Trusted";
+      const remText =
+        d.remaining_secs != null ? formatCountdown(d.remaining_secs) : "Never expires";
+
+      return `
+      <div class="device-card" data-device-id="${escapeHtml(d.device_id)}">
+        <div class="device-top">
+          <div class="device-name">
+            <span class="dot ${d.active ? "on" : ""}"></span>
+            <span>${escapeHtml(d.device_name)}</span>
+          </div>
+          <div class="device-meta">${escapeHtml(d.last_ip || "-")} • ${escapeHtml(statusBadge)}</div>
+        </div>
+        <div class="device-meta">
+          ID: ${escapeHtml(d.device_id)} • Trust: ${escapeHtml(d.duration_label)} (<span id="rem-${escapeHtml(d.device_id)}">${escapeHtml(remText)}</span>)
+        </div>
+        <div class="device-actions">
+          <button class="btn-secondary dev-toggle-btn ${d.enabled ? "on" : ""}" data-id="${escapeHtml(d.device_id)}" data-next="${!d.enabled}" type="button">
+            ${d.enabled ? "Disable" : "Enable"}
+          </button>
+          <button class="btn-secondary dev-always-btn" data-id="${escapeHtml(d.device_id)}" type="button">Always</button>
+          <input class="dark-input num-input dev-val-input" data-id="${escapeHtml(d.device_id)}" type="number" min="1" max="3650" value="3" />
+          <select class="dark-input dev-unit-select" data-id="${escapeHtml(d.device_id)}">
+            <option value="hours">Hours</option>
+            <option value="days" selected>Days</option>
+          </select>
+          <button class="btn-secondary dev-apply-dur-btn" data-id="${escapeHtml(d.device_id)}" type="button">Set</button>
+          <button class="btn-danger dev-revoke-btn" data-id="${escapeHtml(d.device_id)}" type="button">Revoke</button>
+        </div>
+      </div>`;
+    })
+    .join("");
+}
+
+devicesList.addEventListener("click", async (e) => {
+  if (!invoke) return;
+  const target = e.target;
+  try {
+    if (target.classList.contains("dev-toggle-btn")) {
+      renderStatus(
+        await invoke("set_device_enabled", {
+          deviceId: target.dataset.id,
+          enabled: target.dataset.next === "true",
+        })
+      );
+    } else if (target.classList.contains("dev-always-btn")) {
+      renderStatus(
+        await invoke("set_device_duration", {
+          deviceId: target.dataset.id,
+          choice: "always",
+          customValue: null,
+          customUnit: null,
+        })
+      );
+    } else if (target.classList.contains("dev-apply-dur-btn")) {
+      const id = target.dataset.id;
+      const card = target.closest(".device-card");
+      const val = Number(card.querySelector(".dev-val-input")?.value || 1);
+      const unit = card.querySelector(".dev-unit-select")?.value || "days";
+      renderStatus(
+        await invoke("set_device_duration", {
+          deviceId: id,
+          choice: "custom",
+          customValue: Math.max(1, val),
+          customUnit: unit,
+        })
+      );
+    } else if (target.classList.contains("dev-revoke-btn")) {
+      renderStatus(await invoke("revoke_device", { deviceId: target.dataset.id }));
+    }
+  } catch (err) {
+    showError(String(err));
+  }
+});
+
+function renderSecurity(status) {
+  const sec = status.security;
+  if (!sec) return;
+  const isEncrypted = sec.mode === "encrypted";
+
+  secPillBtn.classList.toggle("encrypted", isEncrypted);
+  secPillText.textContent = isEncrypted ? "ENCRYPTED" : "FREE";
+
+  modeFreeBtn.classList.toggle("active", !isEncrypted);
+  modeEncryptedBtn.classList.toggle("active", isEncrypted);
+  modeDescription.textContent = isEncrypted
+    ? "Encrypted mode blocks untrusted clients with AES-256-GCM and requires code pairing + approval."
+    : "Free mode accepts any controller client on your local network without pairing.";
+
+  pairingPanel.classList.toggle("hidden", !isEncrypted);
+  if (isEncrypted) {
+    pairingCodeDisplay.textContent = formatCode(sec.pairing_code);
+    codeExpiryText.textContent = `Expires in ${formatCountdown(sec.code_expires_in_secs)}`;
+    pairEndpointText.textContent = `${status.lan_ip}:${status.port}`;
+    currentPairUri = sec.pair_uri || "";
+    if (sec.qr_svg && sec.qr_svg !== lastQrSvg) {
+      lastQrSvg = sec.qr_svg;
+      qrContainer.innerHTML = sec.qr_svg;
+    }
+  }
+
+  renderTrustedDevices(sec);
+
+  // Live Pending Approval Modal
+  const pending = (sec.pending_approvals || [])[0];
+  if (pending) {
+    approvalModal.classList.remove("hidden");
+    if (activePairId !== pending.pair_id) {
+      activePairId = pending.pair_id;
+      approvalDeviceName.textContent = pending.device_name || "Unknown Device";
+      approvalDeviceMeta.textContent = `${pending.remote_ip} • ${pending.transport} • ${pending.device_id}`;
+    }
+  } else {
+    activePairId = null;
+    approvalModal.classList.add("hidden");
+  }
+}
+
+function renderStatus(status) {
+  const dot = document.getElementById("status-dot");
+  const statusText = document.getElementById("status-text");
+  dot.classList.toggle("on", status.connected);
+
+  const devName = status.security?.connected_device_name;
+  statusText.textContent = status.connected
+    ? `CONNECTED • ${devName ? `${devName} (${status.client_addr || ""})` : status.client_addr || ""}`
+    : `STANDBY • ${status.lan_ip}:${status.port}`;
+
+  document.getElementById("info-endpoint").textContent = `${status.lan_ip}:${status.port}`;
+  document.getElementById("info-pad").textContent = status.phone_layout
+    ? `${status.active_target}`
+    : `${status.active_target} (Auto)`;
+  document.getElementById("info-vigem").textContent = status.vigem_ready
+    ? "ViGEmBus: Ready"
+    : status.dry_run
+      ? "ViGEmBus: Dry-Run"
+      : "ViGEmBus: Off";
+  document.getElementById("info-rate").textContent = `${status.packet_rate_hz} Hz`;
+
+  if (document.activeElement !== presetSelect) presetSelect.value = status.preset;
+  if (document.activeElement !== deadzoneRange) deadzoneRange.value = String(status.deadzone);
+  deadzoneVal.textContent = `${Math.round(status.deadzone * 100)}%`;
+  if (document.activeElement !== targetModeSelect) {
+    targetModeSelect.value = status.target_mode || (status.force_xbox ? "xbox" : "auto");
+  }
+
+  currentAdb = Boolean(status.adb_active);
+  menuAdbBtn.classList.toggle("active", currentAdb);
+
+  showError(status.last_error);
+  renderSecurity(status);
+
+  const tMode = status.target_mode || (status.force_xbox ? "xbox" : "auto");
+  const modelName = tMode === "auto"
+    ? (status.phone_layout || status.active_target)
+    : status.active_target;
+  const isDs4 =
+    tMode === "ds4" ||
+    (tMode !== "xbox" &&
+      (modelName.includes("DualShock") || modelName.includes("DualSense")));
+  applyControllerModel(isDs4);
+
+  const gp = status.state;
+  const b = gp.buttons >>> 0;
+
+  const lt = gp.lt ?? 0;
+  const rt = gp.rt ?? 0;
+  const ltW = (lt / 255) * 96;
+  const rtW = (rt / 255) * 96;
+  document.getElementById("lt-fill").setAttribute("width", ltW.toFixed(1));
+  document.getElementById("rt-fill").setAttribute("x", (558 - rtW).toFixed(1));
+  document.getElementById("rt-fill").setAttribute("width", rtW.toFixed(1));
+  document.getElementById("lbl-lt").textContent = `${isDs4 ? "L2" : "LT"} ${lt}`;
+  document.getElementById("lbl-rt").textContent = `${isDs4 ? "R2" : "RT"} ${rt}`;
+  setGroupPressed("svg-lt", lt >= 245);
+  setGroupPressed("svg-rt", rt >= 245);
+
+  updateStick("ls-knob", "ls-ring", gp.lx, gp.ly, (b & BTN.L3) !== 0);
+  updateStick("rs-knob", "rs-ring", gp.rx, gp.ry, (b & BTN.R3) !== 0);
+
+  setGroupPressed("svg-lb", (b & BTN.L1) !== 0);
+  setGroupPressed("svg-rb", (b & BTN.R1) !== 0);
+  setGroupPressed("svg-up", (b & BTN.DPAD_UP) !== 0);
+  setGroupPressed("svg-down", (b & BTN.DPAD_DOWN) !== 0);
+  setGroupPressed("svg-left", (b & BTN.DPAD_LEFT) !== 0);
+  setGroupPressed("svg-right", (b & BTN.DPAD_RIGHT) !== 0);
+  setGroupPressed("svg-back", (b & BTN.BACK) !== 0);
+  setGroupPressed("svg-guide", (b & BTN.GUIDE) !== 0);
+  setGroupPressed("svg-start", (b & BTN.START) !== 0);
+  setGroupPressed("svg-capture", (b & BTN.CAPTURE) !== 0);
+  setGroupPressed("svg-north", (b & BTN.NORTH) !== 0);
+  setGroupPressed("svg-west", (b & BTN.WEST) !== 0);
+  setGroupPressed("svg-east", (b & BTN.EAST) !== 0);
+  setGroupPressed("svg-south", (b & BTN.SOUTH) !== 0);
+
+  const tp = gp.touchpad;
+  const touchDot = document.getElementById("touch-dot");
+  setGroupPressed("svg-touchpad-group", Boolean(tp?.clicked) || (b & BTN.CAPTURE) !== 0);
+  if (tp && tp.active) {
+    touchDot.classList.remove("hidden");
+    touchDot.setAttribute("cx", String((242 + (tp.x / 1919) * 156).toFixed(1)));
+    touchDot.setAttribute("cy", String((84 + (tp.y / 942) * 68).toFixed(1)));
+  } else {
+    touchDot.classList.add("hidden");
+  }
 }
 
 async function refreshStatus() {
   if (!invoke) return;
   try {
-    const status = await invoke("get_status");
-    document.getElementById("lan-ip").textContent = status.lan_ip;
-    document.getElementById("port").textContent = String(status.port);
-    document.getElementById("mode").textContent = status.mode === "ds4" ? "DualShock 4" : "Xbox 360";
-    document.getElementById("vigem").textContent = status.vigem_ready ? "Ready" : "Not detected";
-    document.getElementById("client").textContent = status.client_addr || "—";
-
-    const badge = document.getElementById("status-badge");
-    if (status.connected) {
-      badge.textContent = "Connected";
-      badge.className = "badge connected";
-    } else {
-      badge.textContent = "Waiting";
-      badge.className = "badge disconnected";
-    }
-
-    const gp = status.state;
-    updateStick("ls-dot", gp.lx, gp.ly);
-    updateStick("rs-dot", gp.rx, gp.ry);
-    document.getElementById("l2-val").textContent = String(gp.l2);
-    document.getElementById("r2-val").textContent = String(gp.r2);
-    document.getElementById("btn-mask").textContent = `0x${gp.buttons.toString(16).padStart(4, "0")}`;
-  } catch (_) {
-    // Ignore transient IPC errors
+    renderStatus(await invoke("get_status"));
+  } catch (err) {
+    showError(String(err));
   }
 }
 
-setInterval(refreshStatus, 50);
+// Security Mode & Pairing Actions
+modeFreeBtn.addEventListener("click", async () => {
+  if (!invoke) return;
+  try {
+    renderStatus(await invoke("set_security_mode", { mode: "free" }));
+  } catch (err) {
+    showError(String(err));
+  }
+});
+
+modeEncryptedBtn.addEventListener("click", async () => {
+  if (!invoke) return;
+  try {
+    renderStatus(await invoke("set_security_mode", { mode: "encrypted" }));
+  } catch (err) {
+    showError(String(err));
+  }
+});
+
+rotateCodeBtn.addEventListener("click", async () => {
+  if (!invoke) return;
+  try {
+    renderStatus(await invoke("rotate_pairing_code"));
+  } catch (err) {
+    showError(String(err));
+  }
+});
+
+copyUriBtn.addEventListener("click", async () => {
+  if (!currentPairUri) return;
+  try {
+    await navigator.clipboard.writeText(currentPairUri);
+    copyUriBtn.textContent = "Copied";
+    setTimeout(() => {
+      copyUriBtn.textContent = "Copy Pair Link";
+    }, 1200);
+  } catch (_) {}
+});
+
+// Approval Modal Actions
+document.getElementById("btn-approve-once").addEventListener("click", async () => {
+  if (!invoke || !activePairId) return;
+  try {
+    renderStatus(
+      await invoke("approve_device", {
+        pairId: activePairId,
+        choice: "once",
+        customValue: null,
+        customUnit: null,
+      })
+    );
+  } catch (err) {
+    showError(String(err));
+  }
+});
+
+document.getElementById("btn-approve-always").addEventListener("click", async () => {
+  if (!invoke || !activePairId) return;
+  try {
+    renderStatus(
+      await invoke("approve_device", {
+        pairId: activePairId,
+        choice: "always",
+        customValue: null,
+        customUnit: null,
+      })
+    );
+  } catch (err) {
+    showError(String(err));
+  }
+});
+
+document.getElementById("btn-approve-custom").addEventListener("click", async () => {
+  if (!invoke || !activePairId) return;
+  try {
+    const val = Math.max(1, Number(approvalCustomVal.value || 1));
+    const unit = approvalCustomUnit.value || "days";
+    renderStatus(
+      await invoke("approve_device", {
+        pairId: activePairId,
+        choice: "custom",
+        customValue: val,
+        customUnit: unit,
+      })
+    );
+  } catch (err) {
+    showError(String(err));
+  }
+});
+
+document.getElementById("btn-approve-deny").addEventListener("click", async () => {
+  if (!invoke || !activePairId) return;
+  try {
+    renderStatus(await invoke("deny_device", { pairId: activePairId }));
+  } catch (err) {
+    showError(String(err));
+  }
+});
+
+// Existing Header Actions & Mapping Controls
+menuAdbBtn.addEventListener("click", async () => {
+  if (!invoke) return;
+  try {
+    renderStatus(await invoke("toggle_adb", { enable: !currentAdb }));
+  } catch (err) {
+    showError(String(err));
+  }
+});
+
+menuRumbleBtn.addEventListener("click", async () => {
+  if (!invoke) return;
+  try {
+    await invoke("test_rumble");
+  } catch (err) {
+    showError(String(err));
+  }
+});
+
+presetSelect.addEventListener("change", async () => {
+  if (!invoke) return;
+  try {
+    renderStatus(await invoke("set_preset", { preset: presetSelect.value }));
+  } catch (err) {
+    showError(String(err));
+  }
+});
+
+deadzoneRange.addEventListener("input", async () => {
+  const val = Number(deadzoneRange.value);
+  deadzoneVal.textContent = `${Math.round(val * 100)}%`;
+  if (!invoke) return;
+  try {
+    renderStatus(await invoke("set_deadzone", { deadzone: val }));
+  } catch (err) {
+    showError(String(err));
+  }
+});
+
+targetModeSelect.addEventListener("change", async () => {
+  if (!invoke) return;
+  try {
+    renderStatus(await invoke("set_target_mode", { mode: targetModeSelect.value }));
+  } catch (err) {
+    showError(String(err));
+  }
+});
+
+document.getElementById("win-min").addEventListener("click", () => {
+  appWindow?.minimize?.();
+});
+document.getElementById("win-max").addEventListener("click", () => {
+  appWindow?.toggleMaximize?.();
+});
+document.getElementById("win-hide").addEventListener("click", () => {
+  appWindow?.hide?.();
+});
+document.querySelector(".top-header").addEventListener("dblclick", (e) => {
+  if (!e.target.closest("button")) {
+    appWindow?.toggleMaximize?.();
+  }
+});
+
+setInterval(refreshStatus, 33);
 refreshStatus();
+
+const startupSplash = document.getElementById("startup-splash");
+if (startupSplash) {
+  setTimeout(() => {
+    startupSplash.classList.add("fade-out");
+    setTimeout(() => startupSplash.remove(), 300);
+  }, 750);
+}

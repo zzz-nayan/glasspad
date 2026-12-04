@@ -1,3 +1,6 @@
+use std::time::{Duration, Instant};
+
+use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 pub const INPUT_MAGIC: [u8; 2] = [0x44, 0x53];
@@ -6,12 +9,24 @@ pub const INPUT_PACKET_LEN: usize = 16;
 pub const RUMBLE_MAGIC: [u8; 2] = [0x52, 0x4D];
 pub const RUMBLE_PACKET_LEN: usize = 4;
 
+pub const EXT_MAGIC: [u8; 2] = [0x47, 0x50];
+pub const EXT_VERSION: u8 = 1;
+pub const EXT_HEADER_LEN: usize = 4;
+pub const EXT_KIND_AUTH: u8 = 0x10;
+pub const MAX_AUTH_JSON_LEN: usize = 4096;
+
 #[derive(Debug, Error, Clone, Copy, PartialEq, Eq)]
 pub enum ParseError {
-    #[error("invalid packet length: expected {INPUT_PACKET_LEN}, got {0}")]
-    InvalidLength(usize),
-    #[error("invalid magic header: expected {INPUT_MAGIC:?}, got {0:?}")]
+    #[error("invalid packet length: expected {expected}, got {actual}")]
+    InvalidLength { expected: usize, actual: usize },
+    #[error("invalid magic header: got {0:?}")]
     InvalidMagic([u8; 2]),
+    #[error("unsupported extended version: {0}")]
+    UnsupportedVersion(u8),
+    #[error("unknown extended packet kind: {0}")]
+    UnknownExtKind(u8),
+    #[error("invalid auth control json payload")]
+    InvalidAuthPayload,
 }
 
 /// Zero-copy-parsed 16-byte little-endian input packet (`Phone -> PC`).
@@ -31,7 +46,10 @@ impl InputPacket {
     /// Parses a 16-byte little-endian input packet without heap allocation.
     pub fn parse(buf: &[u8]) -> Result<Self, ParseError> {
         if buf.len() != INPUT_PACKET_LEN {
-            return Err(ParseError::InvalidLength(buf.len()));
+            return Err(ParseError::InvalidLength {
+                expected: INPUT_PACKET_LEN,
+                actual: buf.len(),
+            });
         }
         if buf[0..2] != INPUT_MAGIC {
             return Err(ParseError::InvalidMagic([buf[0], buf[1]]));
@@ -65,34 +83,327 @@ impl InputPacket {
     }
 }
 
+/// Extended control / telemetry packet kinds (`"GP"` header).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ControlPacket {
+    Ping { timestamp_ms: u32 },
+    Imu {
+        gyro_x: i16,
+        gyro_y: i16,
+        gyro_z: i16,
+        accel_x: i16,
+        accel_y: i16,
+        accel_z: i16,
+        sequence: u16,
+    },
+    Handshake {
+        protocol_version: u8,
+        target_hint: u8,
+        features: u16,
+    },
+    Touchpad {
+        active: bool,
+        clicked: bool,
+        tracking_id: u8,
+        x: u16,
+        y: u16,
+    },
+}
+
+pub fn ext_payload_len(kind: u8) -> Option<usize> {
+    match kind {
+        0x01 => Some(4),
+        0x02 => Some(14),
+        0x03 => Some(4),
+        0x04 => Some(6),
+        _ => None,
+    }
+}
+
+/// Variable-length JSON control messages transported inside `"GP"` kind `0x10` frames:
+/// `[0x47, 0x50, 0x01, 0x10, len_lo, len_hi, ...json...]`
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum AuthControlMsg {
+    AuthHello {
+        device_id: String,
+        device_name: String,
+        client_nonce_hex: String,
+    },
+    AuthChallenge {
+        mode: String,
+        status: String,
+        #[serde(default)]
+        server_nonce_hex: Option<String>,
+        #[serde(default)]
+        server_proof_hex: Option<String>,
+        #[serde(default)]
+        reason: Option<String>,
+    },
+    AuthVerify {
+        device_id: String,
+        proof_hex: String,
+    },
+    AuthResult {
+        status: String,
+        mode: String,
+        #[serde(default)]
+        session_id: Option<u32>,
+        #[serde(default)]
+        duration_label: Option<String>,
+        #[serde(default)]
+        expires_at_unix: Option<u64>,
+        #[serde(default)]
+        reason: Option<String>,
+    },
+    PairInit {
+        device_id: String,
+        device_name: String,
+        client_pub_hex: String,
+        client_nonce_hex: String,
+    },
+    PairChallenge {
+        pair_id: String,
+        server_pub_hex: String,
+        server_nonce_hex: String,
+    },
+    PairVerify {
+        pair_id: String,
+        proof_hex: String,
+    },
+    PairPoll {
+        pair_id: String,
+    },
+    PairResult {
+        pair_id: String,
+        status: String,
+        #[serde(default)]
+        session_id: Option<u32>,
+        #[serde(default)]
+        duration_label: Option<String>,
+        #[serde(default)]
+        expires_at_unix: Option<u64>,
+        #[serde(default)]
+        reason: Option<String>,
+    },
+}
+
+pub fn encode_auth_frame(msg: &AuthControlMsg) -> Result<Vec<u8>, serde_json::Error> {
+    let json = serde_json::to_vec(msg)?;
+    let len = (json.len().min(MAX_AUTH_JSON_LEN)) as u16;
+    let mut out = Vec::with_capacity(6 + len as usize);
+    out.extend_from_slice(&EXT_MAGIC);
+    out.push(EXT_VERSION);
+    out.push(EXT_KIND_AUTH);
+    out.extend_from_slice(&len.to_le_bytes());
+    out.extend_from_slice(&json[..len as usize]);
+    Ok(out)
+}
+
+pub fn parse_auth_frame(buf: &[u8]) -> Result<AuthControlMsg, ParseError> {
+    if buf.len() < 6 {
+        return Err(ParseError::InvalidLength {
+            expected: 6,
+            actual: buf.len(),
+        });
+    }
+    if buf[0..2] != EXT_MAGIC {
+        return Err(ParseError::InvalidMagic([buf[0], buf[1]]));
+    }
+    if buf[2] != EXT_VERSION {
+        return Err(ParseError::UnsupportedVersion(buf[2]));
+    }
+    if buf[3] != EXT_KIND_AUTH {
+        return Err(ParseError::UnknownExtKind(buf[3]));
+    }
+    let json_len = u16::from_le_bytes([buf[4], buf[5]]) as usize;
+    if json_len > MAX_AUTH_JSON_LEN || buf.len() < 6 + json_len {
+        return Err(ParseError::InvalidLength {
+            expected: 6 + json_len,
+            actual: buf.len(),
+        });
+    }
+    serde_json::from_slice(&buf[6..6 + json_len]).map_err(|_| ParseError::InvalidAuthPayload)
+}
+
+pub fn encode_touchpad(active: bool, clicked: bool, tracking_id: u8, x: u16, y: u16) -> [u8; 10] {
+    let flags = (if active { 0x01 } else { 0 }) | (if clicked { 0x02 } else { 0 });
+    let xb = x.min(1919).to_le_bytes();
+    let yb = y.min(942).to_le_bytes();
+    [
+        EXT_MAGIC[0],
+        EXT_MAGIC[1],
+        EXT_VERSION,
+        0x04,
+        flags,
+        tracking_id & 0x7F,
+        xb[0],
+        xb[1],
+        yb[0],
+        yb[1],
+    ]
+}
+
+pub fn encode_handshake(target_hint: u8, features: u16) -> [u8; 8] {
+    let f = features.to_le_bytes();
+    [EXT_MAGIC[0], EXT_MAGIC[1], EXT_VERSION, 0x03, EXT_VERSION, target_hint, f[0], f[1]]
+}
+
+/// Unified incoming wire packet decoded from UDP/TCP datagrams.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WirePacket {
+    Input(InputPacket),
+    Control(ControlPacket),
+}
+
+impl WirePacket {
+    pub fn parse(buf: &[u8]) -> Result<Self, ParseError> {
+        if buf.len() < 2 {
+            return Err(ParseError::InvalidLength {
+                expected: 2,
+                actual: buf.len(),
+            });
+        }
+        match [buf[0], buf[1]] {
+            INPUT_MAGIC => Ok(WirePacket::Input(InputPacket::parse(buf)?)),
+            EXT_MAGIC => Ok(WirePacket::Control(parse_control(buf)?)),
+            magic => Err(ParseError::InvalidMagic(magic)),
+        }
+    }
+}
+
+fn parse_control(buf: &[u8]) -> Result<ControlPacket, ParseError> {
+    if buf.len() < EXT_HEADER_LEN {
+        return Err(ParseError::InvalidLength {
+            expected: EXT_HEADER_LEN,
+            actual: buf.len(),
+        });
+    }
+    if buf[0..2] != EXT_MAGIC {
+        return Err(ParseError::InvalidMagic([buf[0], buf[1]]));
+    }
+    if buf[2] != EXT_VERSION {
+        return Err(ParseError::UnsupportedVersion(buf[2]));
+    }
+    match buf[3] {
+        0x01 => {
+            if buf.len() < 8 {
+                return Err(ParseError::InvalidLength {
+                    expected: 8,
+                    actual: buf.len(),
+                });
+            }
+            Ok(ControlPacket::Ping {
+                timestamp_ms: u32::from_le_bytes([buf[4], buf[5], buf[6], buf[7]]),
+            })
+        }
+        0x02 => {
+            if buf.len() < 18 {
+                return Err(ParseError::InvalidLength {
+                    expected: 18,
+                    actual: buf.len(),
+                });
+            }
+            Ok(ControlPacket::Imu {
+                gyro_x: i16::from_le_bytes([buf[4], buf[5]]),
+                gyro_y: i16::from_le_bytes([buf[6], buf[7]]),
+                gyro_z: i16::from_le_bytes([buf[8], buf[9]]),
+                accel_x: i16::from_le_bytes([buf[10], buf[11]]),
+                accel_y: i16::from_le_bytes([buf[12], buf[13]]),
+                accel_z: i16::from_le_bytes([buf[14], buf[15]]),
+                sequence: u16::from_le_bytes([buf[16], buf[17]]),
+            })
+        }
+        0x03 => {
+            if buf.len() < 8 {
+                return Err(ParseError::InvalidLength {
+                    expected: 8,
+                    actual: buf.len(),
+                });
+            }
+            Ok(ControlPacket::Handshake {
+                protocol_version: buf[4],
+                target_hint: buf[5],
+                features: u16::from_le_bytes([buf[6], buf[7]]),
+            })
+        }
+        0x04 => {
+            if buf.len() < 10 {
+                return Err(ParseError::InvalidLength {
+                    expected: 10,
+                    actual: buf.len(),
+                });
+            }
+            let flags = buf[4];
+            Ok(ControlPacket::Touchpad {
+                active: (flags & 0x01) != 0,
+                clicked: (flags & 0x02) != 0,
+                tracking_id: buf[5] & 0x7F,
+                x: u16::from_le_bytes([buf[6], buf[7]]).min(1919),
+                y: u16::from_le_bytes([buf[8], buf[9]]).min(942),
+            })
+        }
+        kind => Err(ParseError::UnknownExtKind(kind)),
+    }
+}
+
 /// Encodes a 4-byte rumble packet (`PC -> Phone`).
 pub fn encode_rumble(large_motor: u8, small_motor: u8) -> [u8; RUMBLE_PACKET_LEN] {
     [RUMBLE_MAGIC[0], RUMBLE_MAGIC[1], large_motor, small_motor]
 }
 
-/// Wrapping `u16` sequence-ID out-of-order drop guard.
-#[derive(Debug, Default, Clone, Copy)]
+/// Wrapping `u16` sequence-ID out-of-order drop guard with automatic idle reset
+/// so reconnecting clients restarting at sequence `0` are accepted cleanly.
+#[derive(Debug, Clone, Copy)]
 pub struct SequenceGuard {
     last_seq: Option<u16>,
+    last_seen: Option<Instant>,
+    idle_reset: Duration,
+}
+
+impl Default for SequenceGuard {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl SequenceGuard {
     pub fn new() -> Self {
-        Self { last_seq: None }
+        Self::with_idle_reset(Duration::from_secs(2))
+    }
+
+    pub fn with_idle_reset(idle_reset: Duration) -> Self {
+        Self {
+            last_seq: None,
+            last_seen: None,
+            idle_reset,
+        }
     }
 
     /// Returns `true` if `seq` is newer than the last accepted sequence ID
-    /// using wrapping `u16` arithmetic, updating internal state when accepted.
+    /// using wrapping `u16` arithmetic, or if the stream was idle longer than `idle_reset`.
     pub fn accept(&mut self, seq: u16) -> bool {
+        self.accept_at(seq, Instant::now())
+    }
+
+    pub fn accept_at(&mut self, seq: u16, now: Instant) -> bool {
+        if let Some(last) = self.last_seen {
+            if now.duration_since(last) >= self.idle_reset {
+                self.reset();
+            }
+        }
+
         match self.last_seq {
             None => {
                 self.last_seq = Some(seq);
+                self.last_seen = Some(now);
                 true
             }
             Some(prev) => {
                 let diff = seq.wrapping_sub(prev);
                 if diff != 0 && diff < 32_768 {
                     self.last_seq = Some(seq);
+                    self.last_seen = Some(now);
                     true
                 } else {
                     false
@@ -103,6 +414,7 @@ impl SequenceGuard {
 
     pub fn reset(&mut self) {
         self.last_seq = None;
+        self.last_seen = None;
     }
 }
 
@@ -125,16 +437,55 @@ mod tests {
         let bytes = pkt.to_bytes();
         let parsed = InputPacket::parse(&bytes).expect("valid packet");
         assert_eq!(parsed, pkt);
+        assert_eq!(WirePacket::parse(&bytes), Ok(WirePacket::Input(pkt)));
     }
 
     #[test]
-    fn sequence_guard_wrapping() {
-        let mut guard = SequenceGuard::new();
-        assert!(guard.accept(65534));
-        assert!(guard.accept(65535));
-        assert!(!guard.accept(65534)); // stale
-        assert!(guard.accept(0)); // wrapped forward
-        assert!(!guard.accept(65535)); // stale across wrap
-        assert!(guard.accept(1));
+    fn sequence_guard_wrapping_and_idle_reset() {
+        let mut guard = SequenceGuard::with_idle_reset(Duration::from_secs(2));
+        let t0 = Instant::now();
+        assert!(guard.accept_at(65534, t0));
+        assert!(guard.accept_at(65535, t0 + Duration::from_millis(10)));
+        assert!(!guard.accept_at(65534, t0 + Duration::from_millis(15)));
+        assert!(guard.accept_at(0, t0 + Duration::from_millis(20)));
+        assert!(!guard.accept_at(65535, t0 + Duration::from_millis(25)));
+        assert!(guard.accept_at(500, t0 + Duration::from_millis(30)));
+
+        // Reconnect starting back at 0 after idle timeout
+        assert!(guard.accept_at(0, t0 + Duration::from_secs(3)));
+    }
+
+    #[test]
+    fn parse_control_ping_and_handshake() {
+        let mut ping = vec![0x47, 0x50, 0x01, 0x01];
+        ping.extend_from_slice(&123456u32.to_le_bytes());
+        assert_eq!(
+            WirePacket::parse(&ping),
+            Ok(WirePacket::Control(ControlPacket::Ping {
+                timestamp_ms: 123456
+            }))
+        );
+
+        let hs = encode_handshake(2, 0x0001);
+        assert_eq!(
+            WirePacket::parse(&hs),
+            Ok(WirePacket::Control(ControlPacket::Handshake {
+                protocol_version: 1,
+                target_hint: 2,
+                features: 0x0001,
+            }))
+        );
+
+        let tp = encode_touchpad(true, true, 7, 960, 470);
+        assert_eq!(
+            WirePacket::parse(&tp),
+            Ok(WirePacket::Control(ControlPacket::Touchpad {
+                active: true,
+                clicked: true,
+                tracking_id: 7,
+                x: 960,
+                y: 470,
+            }))
+        );
     }
 }

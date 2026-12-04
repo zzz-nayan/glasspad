@@ -9,3 +9,12 @@ serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 vigem-client.workspace = true
+aes-gcm.workspace = true
+p256.workspace = true
+hmac.workspace = true
+sha2.workspace = true
+getrandom.workspace = true
+qrcode.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+winapi = { version = "0.3", features = ["handleapi", "ioapiset", "synchapi", "errhandlingapi", "winerror"] }

@@ -1,0 +1,202 @@
+package dev.nayan.glasspad.net
+
+import android.os.Handler
+import android.os.Looper
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import dev.nayan.glasspad.model.ControllerLayoutSpec
+import dev.nayan.glasspad.model.ControllerLayouts
+import dev.nayan.glasspad.model.GamepadState
+import dev.nayan.glasspad.storage.SettingsStore
+import dev.nayan.glasspad.storage.TriggerTension
+
+class ControllerSession(
+    private val settings: SettingsStore,
+    onRumble: (large: Int, small: Int) -> Unit,
+) {
+    private val stateLock = Any()
+    private val deviceId = settings.loadOrCreateDeviceId()
+    private val deviceName = settings.deviceDisplayName()
+
+    var host by mutableStateOf(settings.loadHost())
+    var port by mutableStateOf(settings.loadPort())
+    var transportMode by mutableStateOf(settings.loadTransportMode())
+    var triggerTension by mutableStateOf(settings.loadTriggerTension())
+        private set
+    var selectedLayout by mutableStateOf(ControllerLayouts.byId(settings.loadLayoutId()))
+        private set
+    var connectedHostLabel by mutableStateOf<String?>(null)
+    var connectionError by mutableStateOf<String?>(null)
+        private set
+    var isConnected by mutableStateOf(false)
+        private set
+    var isEncryptedConnection by mutableStateOf(false)
+        private set
+    var pairingRequired by mutableStateOf(false)
+        private set
+    var awaitingApproval by mutableStateOf(false)
+        private set
+    var pairingError by mutableStateOf<String?>(null)
+        private set
+    var gamepadState by mutableStateOf(GamepadState())
+        private set
+
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    private fun hostStorageKey(): String =
+        if (transportMode == TransportMode.TCP_ADB) "127.0.0.1:$port" else "${host.trim()}:$port"
+
+    private val transport = SocketTransport(
+        onRumble = onRumble,
+        onConnected = { encrypted ->
+            mainHandler.post {
+                connectionError = null
+                pairingRequired = false
+                awaitingApproval = false
+                pairingError = null
+                isEncryptedConnection = encrypted
+                isConnected = true
+            }
+        },
+        onPairingRequired = { reason ->
+            mainHandler.post {
+                isConnected = false
+                isEncryptedConnection = false
+                awaitingApproval = false
+                pairingRequired = true
+                pairingError = if (reason == "Pairing required") null else reason
+            }
+        },
+        onAwaitingApproval = {
+            mainHandler.post {
+                pairingRequired = true
+                awaitingApproval = true
+                pairingError = null
+            }
+        },
+        onPairingCompleted = { keyHex, durationLabel ->
+            val hKey = hostStorageKey()
+            if (durationLabel.equals("This time only", ignoreCase = true)) {
+                settings.clearSessionKey(hKey)
+            } else {
+                settings.saveSessionKeyHex(hKey, keyHex)
+            }
+        },
+        onPairingError = { err ->
+            mainHandler.post {
+                awaitingApproval = false
+                pairingRequired = true
+                pairingError = err
+            }
+        },
+        onDisconnected = { err ->
+            mainHandler.post {
+                isConnected = false
+                isEncryptedConnection = false
+                if (err != null) {
+                    connectionError = err
+                }
+            }
+        },
+    )
+
+    fun selectLayout(layout: ControllerLayoutSpec) {
+        selectedLayout = layout
+        settings.saveLayoutId(layout.id)
+        if (isConnected) {
+            transport.sendHandshake(layout.targetHint)
+        }
+    }
+
+    fun cycleTriggerTension() {
+        val next = triggerTension.next()
+        triggerTension = next
+        settings.saveTriggerTension(next)
+    }
+
+    fun persistSettings() {
+        settings.saveConnection(host.trim(), port, transportMode)
+    }
+
+    fun updateState(transform: (GamepadState) -> GamepadState) {
+        val next = synchronized(stateLock) {
+            val updated = transform(gamepadState)
+            gamepadState = updated
+            updated
+        }
+        transport.updateState(next)
+    }
+
+    fun sendTouchpad(active: Boolean, clicked: Boolean, trackingId: Int, x: Int, y: Int) {
+        transport.sendTouchpad(active, clicked, trackingId, x, y)
+    }
+
+    fun connect() {
+        connectionError = null
+        pairingError = null
+        awaitingApproval = false
+        persistSettings()
+        val targetHost = if (transportMode == TransportMode.TCP_ADB) "127.0.0.1" else host.trim()
+        val savedKey = settings.loadSessionKeyHex(hostStorageKey())
+        transport.start(
+            host = targetHost,
+            port = port,
+            mode = transportMode,
+            targetHint = selectedLayout.targetHint,
+            deviceId = deviceId,
+            deviceName = deviceName,
+            savedSessionKeyHex = savedKey,
+            pairingCode = null,
+        )
+    }
+
+    fun submitPairingCode(rawInput: String) {
+        val parsed = PacketEncoder.parsePairUri(rawInput)
+        if (parsed == null) {
+            pairingError = "Enter a valid 6-digit pairing code or pair link"
+            return
+        }
+        if (parsed.host != null && transportMode == TransportMode.UDP) {
+            host = parsed.host
+        }
+        if (parsed.port != null) {
+            port = parsed.port
+        }
+        persistSettings()
+        pairingError = null
+        awaitingApproval = false
+        val targetHost = if (transportMode == TransportMode.TCP_ADB) "127.0.0.1" else host.trim()
+        transport.start(
+            host = targetHost,
+            port = port,
+            mode = transportMode,
+            targetHint = selectedLayout.targetHint,
+            deviceId = deviceId,
+            deviceName = deviceName,
+            savedSessionKeyHex = null,
+            pairingCode = parsed.code,
+        )
+    }
+
+    fun cancelPairing() {
+        transport.stop()
+        pairingRequired = false
+        awaitingApproval = false
+        pairingError = null
+    }
+
+    fun disconnect() {
+        connectionError = null
+        pairingRequired = false
+        awaitingApproval = false
+        pairingError = null
+        transport.stop()
+        synchronized(stateLock) {
+            gamepadState = GamepadState()
+        }
+        transport.updateState(GamepadState())
+        isConnected = false
+        isEncryptedConnection = false
+    }
+}

@@ -26,6 +26,7 @@ data class GamepadState(
         const val LB = 0x0100
         const val RB = 0x0200
         const val GUIDE = 0x0400
+        const val CAPTURE = 0x0800
         const val A = 0x1000
         const val B = 0x2000
         const val X = 0x4000

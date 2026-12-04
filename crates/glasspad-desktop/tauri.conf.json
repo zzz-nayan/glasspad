@@ -7,12 +7,16 @@
     "frontendDist": "ui"
   },
   "app": {
+    "withGlobalTauri": true,
     "windows": [
       {
         "title": "Glasspad",
-        "width": 440,
-        "height": 580,
-        "resizable": false,
+        "width": 780,
+        "height": 540,
+        "minWidth": 640,
+        "minHeight": 460,
+        "resizable": true,
+        "decorations": false,
         "center": true
       }
     ],

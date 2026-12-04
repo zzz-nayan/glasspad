@@ -1,0 +1,16 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:fillColor="#202124"
+        android:pathData="M0,0h108v108h-108z" />
+    <!-- Subtle top-left ambient light wash matching bg-ambient -->
+    <path
+        android:fillColor="#16FFFFFF"
+        android:pathData="M0,0 L86,0 C58,34 34,58 0,86 Z" />
+    <path
+        android:fillColor="#18141517"
+        android:pathData="M108,108 L30,108 C64,74 86,52 108,24 Z" />
+</vector>

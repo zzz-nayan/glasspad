@@ -1,0 +1,62 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="1024"
+    android:viewportHeight="1024">
+    <group
+        android:pivotX="512"
+        android:pivotY="512"
+        android:scaleX="0.72"
+        android:scaleY="0.72">
+        <!-- Subtle grounding shadow -->
+        <path
+            android:fillColor="#5507080A"
+            android:pathData="M 328,322 L 696,322 C 800,322 866,402 868,510 C 872,626 846,742 766,742 C 694,742 670,636 614,636 L 410,636 C 354,636 330,742 258,742 C 178,742 152,626 156,510 C 158,402 224,322 328,322 Z" />
+
+        <!-- Lower 3D extrusion wall (16px depth) -->
+        <path
+            android:fillColor="#B2ABA0"
+            android:pathData="M 328,314 L 696,314 C 800,314 866,394 868,502 C 872,618 846,734 766,734 C 694,734 670,628 614,628 L 410,628 C 354,628 330,734 258,734 C 178,734 152,618 156,502 C 158,394 224,314 328,314 Z" />
+
+        <!-- Warm-Beige (#EBE6DB) Main Faceplate -->
+        <path
+            android:fillColor="#EBE6DB"
+            android:strokeColor="#AAFFFFFF"
+            android:strokeWidth="3"
+            android:pathData="M 328,298 L 696,298 C 800,298 866,378 868,486 C 872,602 846,718 766,718 C 694,718 670,612 614,612 L 410,612 C 354,612 330,718 258,718 C 178,718 152,602 156,486 C 158,378 224,298 328,298 Z" />
+
+        <!-- Crisp Dark Cutout D-Pad Cross -->
+        <path
+            android:fillColor="#202124"
+            android:strokeColor="#B0BBB4A6"
+            android:strokeWidth="2"
+            android:pathData="M 299,384 L 325,384 Q 337,384 337,396 L 337,431 Q 337,435 341,435 L 376,435 Q 388,435 388,447 L 388,473 Q 388,485 376,485 L 341,485 Q 337,485 337,489 L 337,524 Q 337,536 325,536 L 299,536 Q 287,536 287,524 L 287,489 Q 287,485 283,485 L 248,485 Q 236,485 236,473 L 236,447 Q 236,435 248,435 L 283,435 Q 287,435 287,431 L 287,396 Q 287,384 299,384 Z" />
+
+        <!-- Center Frosted-Glass Capsule Bar -->
+        <path
+            android:fillColor="#282A2F"
+            android:strokeColor="#55FFFFFF"
+            android:strokeWidth="2.5"
+            android:pathData="M 471,443 L 553,443 A 17,17 0 0,1 570,460 A 17,17 0 0,1 553,477 L 471,477 A 17,17 0 0,1 454,460 A 17,17 0 0,1 471,443 Z" />
+
+        <!-- Action Dot 1: Dark Charcoal (666, 485) -->
+        <path
+            android:fillColor="#DDD7CA"
+            android:pathData="M 666,486m-41,0a41,41 0,1 1,82 0a41,41 0,1 1,-82 0" />
+        <path
+            android:fillColor="#202124"
+            android:strokeColor="#44FFFFFF"
+            android:strokeWidth="2"
+            android:pathData="M 666,485m-36,0a36,36 0,1 1,72 0a36,36 0,1 1,-72 0" />
+
+        <!-- Action Dot 2: Signal Orange #FF541F (758, 433) -->
+        <path
+            android:fillColor="#DDD7CA"
+            android:pathData="M 758,434m-41,0a41,41 0,1 1,82 0a41,41 0,1 1,-82 0" />
+        <path
+            android:fillColor="#FF541F"
+            android:strokeColor="#88FFD0BF"
+            android:strokeWidth="2"
+            android:pathData="M 758,433m-36,0a36,36 0,1 1,72 0a36,36 0,1 1,-72 0" />
+    </group>
+</vector>

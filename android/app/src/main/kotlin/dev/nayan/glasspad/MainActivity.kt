@@ -10,12 +10,13 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import dev.nayan.glasspad.input.HapticsEngine
-import dev.nayan.glasspad.net.SocketTransport
-import dev.nayan.glasspad.ui.ControllerScreen
+import dev.nayan.glasspad.net.ControllerSession
+import dev.nayan.glasspad.storage.SettingsStore
+import dev.nayan.glasspad.ui.GlasspadApp
 
 class MainActivity : ComponentActivity() {
     private lateinit var haptics: HapticsEngine
-    private lateinit var transport: SocketTransport
+    private lateinit var session: ControllerSession
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -27,19 +28,19 @@ class MainActivity : ComponentActivity() {
         }
 
         haptics = HapticsEngine(this)
-        transport = SocketTransport { large, small ->
+        session = ControllerSession(SettingsStore(this)) { large, small ->
             haptics.applyRumble(large, small)
         }
 
         setContent {
             MaterialTheme(colorScheme = darkColorScheme()) {
-                ControllerScreen(transport = transport)
+                GlasspadApp(session = session)
             }
         }
     }
 
     override fun onDestroy() {
         super.onDestroy()
-        transport.stop()
+        session.disconnect()
     }
 }
