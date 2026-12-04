@@ -153,6 +153,13 @@ pub struct PortArgs {
     pub port: u16,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum MonitorLayout {
+    Auto,
+    Ps,
+    Xbox,
+}
+
 #[derive(Debug, Clone, Args)]
 pub struct MonitorArgs {
     /// UDP & TCP listen port
@@ -166,6 +173,18 @@ pub struct MonitorArgs {
     /// Show raw unmapped input (disables default deadzone)
     #[arg(long, default_value_t = false)]
     pub raw: bool,
+
+    /// Controller layout to draw (`auto`, `ps`, or `xbox`)
+    #[arg(long, value_enum, default_value_t = MonitorLayout::Auto)]
+    pub layout: MonitorLayout,
+
+    /// Security mode (`free` or `encrypted`). Defaults to saved setting
+    #[arg(long, value_enum)]
+    pub security: Option<CliSecurityMode>,
+
+    /// Shorthand for `--security encrypted`
+    #[arg(long, default_value_t = false)]
+    pub encrypted: bool,
 }
 
 #[derive(Debug, Subcommand)]
@@ -260,6 +279,8 @@ mod tests {
         assert!(Cli::try_parse_from(["glasspad", "adb", "forward", "--port", "5555"]).is_ok());
         assert!(Cli::try_parse_from(["glasspad", "profile", "presets"]).is_ok());
         assert!(Cli::try_parse_from(["glasspad", "monitor", "--raw"]).is_ok());
+        assert!(Cli::try_parse_from(["glasspad", "monitor", "--layout", "ps"]).is_ok());
+        assert!(Cli::try_parse_from(["glasspad", "monitor", "--layout", "xbox"]).is_ok());
         assert!(Cli::try_parse_from(["glasspad", "rumble-test", "--large", "255"]).is_ok());
         assert!(Cli::try_parse_from(["glasspad", "--encrypted", "--dry-run"]).is_ok());
         assert!(Cli::try_parse_from(["glasspad", "trust", "list"]).is_ok());
