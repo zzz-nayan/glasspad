@@ -382,11 +382,14 @@ impl DesktopState {
         let Some(engine) = guard.engine.as_ref() else {
             return Err("engine is not running".to_string());
         };
+        if !engine.snapshot().connected {
+            return Err("connect a phone first to test haptic rumble".to_string());
+        }
         engine.send_feedback(FeedbackEvent::Rumble {
-            large_motor: 200,
-            small_motor: 120,
+            large_motor: 230,
+            small_motor: 180,
         });
-        std::thread::sleep(std::time::Duration::from_millis(220));
+        std::thread::sleep(std::time::Duration::from_millis(320));
         engine.send_feedback(FeedbackEvent::Rumble {
             large_motor: 0,
             small_motor: 0,

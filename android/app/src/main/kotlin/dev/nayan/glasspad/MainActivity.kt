@@ -28,7 +28,7 @@ class MainActivity : ComponentActivity() {
         }
 
         haptics = HapticsEngine(this)
-        session = ControllerSession(SettingsStore(this)) { large, small ->
+        session = ControllerSession(this, SettingsStore(this)) { large, small ->
             haptics.applyRumble(large, small)
         }
 

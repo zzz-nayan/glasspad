@@ -1,10 +1,12 @@
 package dev.nayan.glasspad.net
 
+import android.content.Context
 import android.os.Handler
 import android.os.Looper
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import dev.nayan.glasspad.input.ImuEngine
 import dev.nayan.glasspad.model.ControllerLayoutSpec
 import dev.nayan.glasspad.model.ControllerLayouts
 import dev.nayan.glasspad.model.GamepadState
@@ -12,6 +14,7 @@ import dev.nayan.glasspad.storage.SettingsStore
 import dev.nayan.glasspad.storage.TriggerTension
 
 class ControllerSession(
+    context: Context,
     private val settings: SettingsStore,
     onRumble: (large: Int, small: Int) -> Unit,
 ) {
@@ -23,6 +26,8 @@ class ControllerSession(
     var port by mutableStateOf(settings.loadPort())
     var transportMode by mutableStateOf(settings.loadTransportMode())
     var triggerTension by mutableStateOf(settings.loadTriggerTension())
+        private set
+    var gyroEnabled by mutableStateOf(settings.loadGyroEnabled())
         private set
     var selectedLayout by mutableStateOf(ControllerLayouts.byId(settings.loadLayoutId()))
         private set
@@ -47,7 +52,7 @@ class ControllerSession(
     private fun hostStorageKey(): String =
         if (transportMode == TransportMode.TCP_ADB) "127.0.0.1:$port" else "${host.trim()}:$port"
 
-    private val transport = SocketTransport(
+    private val transport: SocketTransport = SocketTransport(
         onRumble = onRumble,
         onConnected = { encrypted ->
             mainHandler.post {
@@ -57,6 +62,7 @@ class ControllerSession(
                 pairingError = null
                 isEncryptedConnection = encrypted
                 isConnected = true
+                if (gyroEnabled) imuEngine.start()
             }
         },
         onPairingRequired = { reason ->
@@ -92,6 +98,7 @@ class ControllerSession(
         },
         onDisconnected = { err ->
             mainHandler.post {
+                imuEngine.stop()
                 isConnected = false
                 isEncryptedConnection = false
                 if (err != null) {
@@ -100,6 +107,26 @@ class ControllerSession(
             }
         },
     )
+
+    private val imuEngine: ImuEngine = ImuEngine(context) { gx, gy, gz, ax, ay, az ->
+        if (gyroEnabled && isConnected) {
+            transport.sendImu(gx, gy, gz, ax, ay, az)
+        }
+    }
+
+    val isGyroSupported: Boolean
+        get() = imuEngine.isSupported
+
+    fun toggleGyro() {
+        val next = !gyroEnabled
+        gyroEnabled = next
+        settings.saveGyroEnabled(next)
+        if (next && isConnected) {
+            imuEngine.start()
+        } else {
+            imuEngine.stop()
+        }
+    }
 
     fun selectLayout(layout: ControllerLayoutSpec) {
         selectedLayout = layout
@@ -187,6 +214,7 @@ class ControllerSession(
     }
 
     fun disconnect() {
+        imuEngine.stop()
         connectionError = null
         pairingRequired = false
         awaitingApproval = false

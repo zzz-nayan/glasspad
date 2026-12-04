@@ -356,6 +356,18 @@ function renderStatus(status) {
       : "ViGEmBus: Off";
   document.getElementById("info-rate").textContent = `${status.packet_rate_hz} Hz`;
 
+  const imuEl = document.getElementById("info-imu");
+  const imuSep = document.getElementById("info-imu-sep");
+  const imu = status.state?.imu;
+  if (imu) {
+    imuEl.textContent = `Gyro ${imu.gyro_x},${imu.gyro_y},${imu.gyro_z}`;
+    imuEl.classList.remove("hidden");
+    imuSep.classList.remove("hidden");
+  } else {
+    imuEl.classList.add("hidden");
+    imuSep.classList.add("hidden");
+  }
+
   if (document.activeElement !== presetSelect) presetSelect.value = status.preset;
   if (document.activeElement !== deadzoneRange) deadzoneRange.value = String(status.deadzone);
   deadzoneVal.textContent = `${Math.round(status.deadzone * 100)}%`;

@@ -182,6 +182,18 @@ fun ShoulderTriggers(
                         .clickable { session.cycleTriggerTension() }
                         .padding(horizontal = 8.dp, vertical = 2.dp),
                 )
+                if (session.isGyroSupported) {
+                    Text(
+                        text = if (session.gyroEnabled) "GYRO: ON" else "GYRO: OFF",
+                        color = if (session.gyroEnabled) GlasspadColors.SignalOrange else GlasspadColors.TextMuted,
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 9.sp,
+                        modifier = Modifier
+                            .glassSurface(RoundedCornerShape(50))
+                            .clickable { session.toggleGyro() }
+                            .padding(horizontal = 8.dp, vertical = 2.dp),
+                    )
+                }
             }
         }
 

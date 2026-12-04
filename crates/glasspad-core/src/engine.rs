@@ -13,7 +13,7 @@ use thiserror::Error;
 
 use crate::backend::{create_backend, BackendError, ControllerBackend, FeedbackEvent, TargetKind};
 use crate::discovery::detect_lan_ipv4;
-use crate::input::{CanonicalButton, CanonicalState, TouchSample};
+use crate::input::{CanonicalButton, CanonicalState, ImuSample, TouchSample};
 use crate::mapping::MappingProfile;
 use crate::net::{ClientAddr, NetConfig, NetEvent, NetHandle, TransportKind};
 use crate::protocol::{encode_auth_frame, AuthControlMsg, ControlPacket};
@@ -251,6 +251,7 @@ impl CoreEngine {
             let mut last_hint: Option<TargetKind> = None;
             let mut last_raw_input = CanonicalState::default();
             let mut last_touch: Option<TouchSample> = None;
+            let mut last_imu: Option<ImuSample> = None;
 
             while worker_running.load(Ordering::Relaxed) {
                 let first = match event_rx.recv_timeout(Duration::from_millis(25)) {
@@ -261,6 +262,7 @@ impl CoreEngine {
 
                 let mut latest_input = None;
                 let mut touch_updated = false;
+                let mut imu_updated = false;
                 let mut timed_out = false;
                 let mut connected_client = None;
 
@@ -272,6 +274,8 @@ impl CoreEngine {
                         &mut latest_input,
                         &mut last_touch,
                         &mut touch_updated,
+                        &mut last_imu,
+                        &mut imu_updated,
                         &mut timed_out,
                         &mut connected_client,
                         &mut last_hint,
@@ -285,6 +289,8 @@ impl CoreEngine {
                             &mut latest_input,
                             &mut last_touch,
                             &mut touch_updated,
+                            &mut last_imu,
+                            &mut imu_updated,
                             &mut timed_out,
                             &mut connected_client,
                             &mut last_hint,
@@ -324,6 +330,7 @@ impl CoreEngine {
                 if let Some((mut raw, client)) = latest_input {
                     last_raw_input = raw;
                     raw.touchpad = last_touch;
+                    raw.imu = last_imu;
                     if last_touch.map(|t| t.clicked).unwrap_or(false) {
                         raw.set_button(CanonicalButton::Capture, true);
                     }
@@ -337,9 +344,10 @@ impl CoreEngine {
                         snap.client = Some(client);
                         snap.latest_state = mapped;
                     }
-                } else if touch_updated {
+                } else if touch_updated || imu_updated {
                     let mut raw = last_raw_input;
                     raw.touchpad = last_touch;
+                    raw.imu = last_imu;
                     if last_touch.map(|t| t.clicked).unwrap_or(false) {
                         raw.set_button(CanonicalButton::Capture, true);
                     }
@@ -354,6 +362,7 @@ impl CoreEngine {
                 } else if timed_out {
                     last_raw_input = CanonicalState::default();
                     last_touch = None;
+                    last_imu = None;
                     last_hint = None;
                     worker_net.clear_active_session();
                     let neutral = CanonicalState::default();
@@ -706,6 +715,8 @@ fn process_net_event(
     latest_input: &mut Option<(CanonicalState, ClientAddr)>,
     last_touch: &mut Option<TouchSample>,
     touch_updated: &mut bool,
+    last_imu: &mut Option<ImuSample>,
+    imu_updated: &mut bool,
     timed_out: &mut bool,
     connected_client: &mut Option<ClientAddr>,
     last_hint: &mut Option<TargetKind>,
@@ -740,6 +751,25 @@ fn process_net_event(
                         y,
                     });
                     *touch_updated = true;
+                }
+                ControlPacket::Imu {
+                    gyro_x,
+                    gyro_y,
+                    gyro_z,
+                    accel_x,
+                    accel_y,
+                    accel_z,
+                    ..
+                } => {
+                    *last_imu = Some(ImuSample {
+                        gyro_x,
+                        gyro_y,
+                        gyro_z,
+                        accel_x,
+                        accel_y,
+                        accel_z,
+                    });
+                    *imu_updated = true;
                 }
                 _ => {}
             }

@@ -37,6 +37,12 @@ class SettingsStore(context: Context) {
             .getOrDefault(TriggerTension.NORMAL)
     }
 
+    fun loadGyroEnabled(): Boolean = prefs.getBoolean("gyro_enabled", false)
+
+    fun saveGyroEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean("gyro_enabled", enabled).apply()
+    }
+
     fun loadOrCreateDeviceId(): String {
         val existing = prefs.getString("device_id", null)
         if (!existing.isNullOrBlank()) return existing

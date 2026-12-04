@@ -249,6 +249,44 @@ pub fn encode_handshake(target_hint: u8, features: u16) -> [u8; 8] {
     [EXT_MAGIC[0], EXT_MAGIC[1], EXT_VERSION, 0x03, EXT_VERSION, target_hint, f[0], f[1]]
 }
 
+pub fn encode_imu(
+    gyro_x: i16,
+    gyro_y: i16,
+    gyro_z: i16,
+    accel_x: i16,
+    accel_y: i16,
+    accel_z: i16,
+    sequence: u16,
+) -> [u8; 18] {
+    let gx = gyro_x.to_le_bytes();
+    let gy = gyro_y.to_le_bytes();
+    let gz = gyro_z.to_le_bytes();
+    let ax = accel_x.to_le_bytes();
+    let ay = accel_y.to_le_bytes();
+    let az = accel_z.to_le_bytes();
+    let sq = sequence.to_le_bytes();
+    [
+        EXT_MAGIC[0],
+        EXT_MAGIC[1],
+        EXT_VERSION,
+        0x02,
+        gx[0],
+        gx[1],
+        gy[0],
+        gy[1],
+        gz[0],
+        gz[1],
+        ax[0],
+        ax[1],
+        ay[0],
+        ay[1],
+        az[0],
+        az[1],
+        sq[0],
+        sq[1],
+    ]
+}
+
 /// Unified incoming wire packet decoded from UDP/TCP datagrams.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WirePacket {

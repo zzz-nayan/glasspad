@@ -438,6 +438,38 @@ fun HomeScreen(
                     )
                 }
 
+                if (session.isGyroSupported) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "GYRO / MOTION (IMU)",
+                            color = GlasspadColors.TextMuted,
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 11.sp,
+                        )
+                        Text(
+                            text = if (session.gyroEnabled) "ON" else "OFF",
+                            color = if (session.gyroEnabled) GlasspadColors.LeatherInk else GlasspadColors.TextPrimary,
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier
+                                .then(
+                                    if (session.gyroEnabled) {
+                                        Modifier.beigeLeatherSurface(pillShape)
+                                    } else {
+                                        Modifier.glassSurface(pillShape, fill = GlasspadColors.GlassFillStrong)
+                                    },
+                                )
+                                .clickable { session.toggleGyro() }
+                                .padding(horizontal = 12.dp, vertical = 5.dp),
+                        )
+                    }
+                }
+
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,

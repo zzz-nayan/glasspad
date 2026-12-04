@@ -473,8 +473,22 @@ pub fn pack_ds4_ex(state: &CanonicalState, report_counter: u8, touch_counter: u8
     out[6] = (special & 0x03) | ((report_counter & 0x3F) << 2);
     out[7] = state.lt;
     out[8] = state.rt;
-    // wTimestamp = 0, bBatteryLvl = 0xFF, bBatteryLvlSpecial = 0x1B (USB full)
+    // wTimestamp (9..11), bBatteryLvl (11) = 0xFF, gyro/accel (12..24), bBatteryLvlSpecial (29) = 0x1B
+    let ts = (report_counter as u16).wrapping_mul(188).to_le_bytes();
+    out[9] = ts[0];
+    out[10] = ts[1];
     out[11] = 0xFF;
+    if let Some(imu) = state.imu {
+        out[12..14].copy_from_slice(&imu.gyro_x.to_le_bytes());
+        out[14..16].copy_from_slice(&imu.gyro_y.to_le_bytes());
+        out[16..18].copy_from_slice(&imu.gyro_z.to_le_bytes());
+        out[18..20].copy_from_slice(&imu.accel_x.to_le_bytes());
+        out[20..22].copy_from_slice(&imu.accel_y.to_le_bytes());
+        out[22..24].copy_from_slice(&imu.accel_z.to_le_bytes());
+    } else {
+        // Resting gravity on Y axis (~1g = 8192 in DS4 accel units)
+        out[20..22].copy_from_slice(&8192i16.to_le_bytes());
+    }
     out[29] = 0x1B;
 
     // Touchpad section (bTouchPacketsN + sCurrentTouch)
@@ -571,6 +585,26 @@ mod tests {
         assert_eq!(decoded_x, 1000);
         assert_eq!(decoded_y, 500);
         assert_eq!(mem::size_of::<Ds4SubmitReportEx>(), 71);
+    }
+
+    #[test]
+    fn ds4_ex_packs_imu_gyro_and_accel() {
+        let mut s = CanonicalState::default();
+        s.imu = Some(crate::input::ImuSample {
+            gyro_x: 1234,
+            gyro_y: -567,
+            gyro_z: 890,
+            accel_x: 100,
+            accel_y: 8192,
+            accel_z: -250,
+        });
+        let raw = pack_ds4_ex(&s, 3, 0);
+        assert_eq!(i16::from_le_bytes([raw[12], raw[13]]), 1234);
+        assert_eq!(i16::from_le_bytes([raw[14], raw[15]]), -567);
+        assert_eq!(i16::from_le_bytes([raw[16], raw[17]]), 890);
+        assert_eq!(i16::from_le_bytes([raw[18], raw[19]]), 100);
+        assert_eq!(i16::from_le_bytes([raw[20], raw[21]]), 8192);
+        assert_eq!(i16::from_le_bytes([raw[22], raw[23]]), -250);
     }
 
     #[test]

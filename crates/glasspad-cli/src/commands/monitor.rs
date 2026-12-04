@@ -250,6 +250,14 @@ pub fn render_monitor_frame(
         )
     };
 
+    let imu_line = match st.imu {
+        Some(imu) => format!(
+            "{CYAN_SOFT}GYRO ({:>6},{:>6},{:>6}){RESET}",
+            imu.gyro_x, imu.gyro_y, imu.gyro_z
+        ),
+        None => format!("{DIM}GYRO off{RESET}"),
+    };
+
     let _ = writeln!(
         out,
         "{DIM}  ──────────────────────────────────────────────────────────────────{RESET}\x1b[K"
@@ -261,7 +269,7 @@ pub fn render_monitor_frame(
     );
     let _ = writeln!(
         out,
-        "  {DIM}BUTTONS:{RESET} {active_str}  {DIM}│  MODE: {}  │  Ctrl+C to quit{RESET}\x1b[K",
+        "  {DIM}BUTTONS:{RESET} {active_str}  {DIM}│  {imu_line}  {DIM}│  MODE: {}  │  Ctrl+C{RESET}\x1b[K",
         if raw { "RAW" } else { "MAPPED" }
     );
     out.push_str("\x1b[J");

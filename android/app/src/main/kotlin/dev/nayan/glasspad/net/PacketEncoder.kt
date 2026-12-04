@@ -17,6 +17,7 @@ object PacketEncoder {
     const val RUMBLE_PACKET_LEN = 4
     const val HANDSHAKE_PACKET_LEN = 8
     const val TOUCHPAD_PACKET_LEN = 10
+    const val IMU_PACKET_LEN = 18
     const val EXT_KIND_AUTH: Byte = 0x10
     const val MAX_AUTH_JSON_LEN = 4096
 
@@ -49,6 +50,30 @@ object PacketEncoder {
         buf.put((trackingId and 0x7F).toByte())
         buf.putShort(x.coerceIn(0, 1919).toShort())
         buf.putShort(y.coerceIn(0, 942).toShort())
+        return buf.array()
+    }
+
+    fun encodeImu(
+        gx: Short,
+        gy: Short,
+        gz: Short,
+        ax: Short,
+        ay: Short,
+        az: Short,
+        sequence: Int,
+    ): ByteArray {
+        val buf = ByteBuffer.allocate(IMU_PACKET_LEN).order(ByteOrder.LITTLE_ENDIAN)
+        buf.put(0x47.toByte())
+        buf.put(0x50.toByte())
+        buf.put(0x01.toByte())
+        buf.put(0x02.toByte())
+        buf.putShort(gx)
+        buf.putShort(gy)
+        buf.putShort(gz)
+        buf.putShort(ax)
+        buf.putShort(ay)
+        buf.putShort(az)
+        buf.putShort((sequence and 0xFFFF).toShort())
         return buf.array()
     }
 

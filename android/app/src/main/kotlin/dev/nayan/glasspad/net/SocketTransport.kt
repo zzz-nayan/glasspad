@@ -59,6 +59,12 @@ class SocketTransport(
         controlQueue.offer(PacketEncoder.encodeTouchpad(active, clicked, trackingId, x, y))
     }
 
+    fun sendImu(gx: Short, gy: Short, gz: Short, ax: Short, ay: Short, az: Short) {
+        if (!running.get()) return
+        val s = seq.get()
+        controlQueue.offer(PacketEncoder.encodeImu(gx, gy, gz, ax, ay, az, s))
+    }
+
     fun start(
         host: String,
         port: Int,

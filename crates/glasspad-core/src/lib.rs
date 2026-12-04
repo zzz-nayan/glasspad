@@ -20,10 +20,10 @@ pub use mapping::{
 };
 pub use net::{ClientAddr, NetConfig, NetEvent, NetHandle, TransportKind};
 pub use protocol::{
-    encode_auth_frame, encode_handshake, encode_rumble, encode_touchpad, ext_payload_len,
-    parse_auth_frame, AuthControlMsg, ControlPacket, InputPacket, ParseError, SequenceGuard,
-    WirePacket, EXT_KIND_AUTH, EXT_MAGIC, INPUT_MAGIC, INPUT_PACKET_LEN, MAX_AUTH_JSON_LEN,
-    RUMBLE_MAGIC, RUMBLE_PACKET_LEN,
+    encode_auth_frame, encode_handshake, encode_imu, encode_rumble, encode_touchpad,
+    ext_payload_len, parse_auth_frame, AuthControlMsg, ControlPacket, InputPacket, ParseError,
+    SequenceGuard, WirePacket, EXT_KIND_AUTH, EXT_MAGIC, INPUT_MAGIC, INPUT_PACKET_LEN,
+    MAX_AUTH_JSON_LEN, RUMBLE_MAGIC, RUMBLE_PACKET_LEN,
 };
 pub use security::{
     format_duration_human, now_unix_secs, parse_duration_str, PairPollResolution, PairingManager,
