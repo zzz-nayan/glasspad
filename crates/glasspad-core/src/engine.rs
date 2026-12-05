@@ -14,7 +14,7 @@ use thiserror::Error;
 use crate::backend::{create_backend, BackendError, ControllerBackend, FeedbackEvent, TargetKind};
 use crate::discovery::detect_lan_ipv4;
 use crate::input::{CanonicalButton, CanonicalState, ImuSample, TouchSample};
-use crate::mapping::MappingProfile;
+use crate::mapping::{compute_gyro_rate, GyroAimMode, MappingProfile};
 use crate::net::{ClientAddr, NetConfig, NetEvent, NetHandle, TransportKind};
 use crate::protocol::{encode_auth_frame, AuthControlMsg, ControlPacket};
 use crate::security::{
@@ -51,6 +51,7 @@ pub struct EngineSnapshot {
     pub client: Option<ClientAddr>,
     pub packet_rate_hz: u64,
     pub dropped_packets: u64,
+    pub lightbar: Option<[u8; 3]>,
     pub latest_state: CanonicalState,
 }
 
@@ -226,6 +227,7 @@ impl CoreEngine {
             client: None,
             packet_rate_hz: 0,
             dropped_packets: 0,
+            lightbar: None,
             latest_state: CanonicalState::default(),
         }));
 
@@ -252,6 +254,9 @@ impl CoreEngine {
             let mut last_raw_input = CanonicalState::default();
             let mut last_touch: Option<TouchSample> = None;
             let mut last_imu: Option<ImuSample> = None;
+            let mut last_paddles: u8 = 0;
+            let mut mouse_rem_x: f32 = 0.0;
+            let mut mouse_rem_y: f32 = 0.0;
 
             while worker_running.load(Ordering::Relaxed) {
                 let first = match event_rx.recv_timeout(Duration::from_millis(25)) {
@@ -261,7 +266,7 @@ impl CoreEngine {
                 };
 
                 let mut latest_input = None;
-                let mut touch_updated = false;
+                let mut ext_updated = false;
                 let mut imu_updated = false;
                 let mut timed_out = false;
                 let mut connected_client = None;
@@ -273,7 +278,8 @@ impl CoreEngine {
                         &worker_security,
                         &mut latest_input,
                         &mut last_touch,
-                        &mut touch_updated,
+                        &mut last_paddles,
+                        &mut ext_updated,
                         &mut last_imu,
                         &mut imu_updated,
                         &mut timed_out,
@@ -288,7 +294,8 @@ impl CoreEngine {
                             &worker_security,
                             &mut latest_input,
                             &mut last_touch,
-                            &mut touch_updated,
+                            &mut last_paddles,
+                            &mut ext_updated,
                             &mut last_imu,
                             &mut imu_updated,
                             &mut timed_out,
@@ -327,35 +334,36 @@ impl CoreEngine {
                     snap.policy = active_policy;
                 }
 
-                if let Some((mut raw, client)) = latest_input {
+                if let Some((raw, client)) = latest_input {
                     last_raw_input = raw;
-                    raw.touchpad = last_touch;
-                    raw.imu = last_imu;
-                    if last_touch.map(|t| t.clicked).unwrap_or(false) {
-                        raw.set_button(CanonicalButton::Capture, true);
-                    }
-                    let mapped = worker_profile
-                        .read()
-                        .map(|p| p.apply(raw))
-                        .unwrap_or(raw);
-                    let _ = backend.submit(&mapped);
+                    let mapped = submit_mapped_state(
+                        raw,
+                        last_touch,
+                        last_imu,
+                        last_paddles,
+                        imu_updated,
+                        &worker_profile,
+                        backend.as_mut(),
+                        &mut mouse_rem_x,
+                        &mut mouse_rem_y,
+                    );
                     if let Ok(mut snap) = worker_snapshot.lock() {
                         snap.connected = true;
                         snap.client = Some(client);
                         snap.latest_state = mapped;
                     }
-                } else if touch_updated || imu_updated {
-                    let mut raw = last_raw_input;
-                    raw.touchpad = last_touch;
-                    raw.imu = last_imu;
-                    if last_touch.map(|t| t.clicked).unwrap_or(false) {
-                        raw.set_button(CanonicalButton::Capture, true);
-                    }
-                    let mapped = worker_profile
-                        .read()
-                        .map(|p| p.apply(raw))
-                        .unwrap_or(raw);
-                    let _ = backend.submit(&mapped);
+                } else if ext_updated || imu_updated {
+                    let mapped = submit_mapped_state(
+                        last_raw_input,
+                        last_touch,
+                        last_imu,
+                        last_paddles,
+                        imu_updated,
+                        &worker_profile,
+                        backend.as_mut(),
+                        &mut mouse_rem_x,
+                        &mut mouse_rem_y,
+                    );
                     if let Ok(mut snap) = worker_snapshot.lock() {
                         snap.latest_state = mapped;
                     }
@@ -363,7 +371,10 @@ impl CoreEngine {
                     last_raw_input = CanonicalState::default();
                     last_touch = None;
                     last_imu = None;
+                    last_paddles = 0;
                     last_hint = None;
+                    mouse_rem_x = 0.0;
+                    mouse_rem_y = 0.0;
                     worker_net.clear_active_session();
                     let neutral = CanonicalState::default();
                     let _ = backend.submit(&neutral);
@@ -409,6 +420,13 @@ impl CoreEngine {
         if let Ok(mut guard) = self.profile.write() {
             *guard = next;
         }
+    }
+
+    pub fn profile(&self) -> MappingProfile {
+        self.profile
+            .read()
+            .map(|p| p.clone())
+            .unwrap_or_default()
     }
 
     pub fn set_target_policy(&self, next: TargetPolicy) {
@@ -680,6 +698,7 @@ impl CoreEngine {
                 client: None,
                 packet_rate_hz: 0,
                 dropped_packets: 0,
+                lightbar: None,
                 latest_state: CanonicalState::default(),
             })
     }
@@ -708,13 +727,82 @@ impl Drop for CoreEngine {
 }
 
 #[allow(clippy::too_many_arguments)]
+fn submit_mapped_state(
+    mut raw: CanonicalState,
+    last_touch: Option<TouchSample>,
+    last_imu: Option<ImuSample>,
+    last_paddles: u8,
+    imu_updated: bool,
+    profile_lock: &Arc<RwLock<MappingProfile>>,
+    backend: &mut dyn ControllerBackend,
+    mouse_rem_x: &mut f32,
+    mouse_rem_y: &mut f32,
+) -> CanonicalState {
+    raw.touchpad = last_touch;
+    raw.imu = last_imu;
+    let paddle_bits = ((last_paddles as u32) & 0x0F) << 16;
+    raw.buttons = (raw.buttons & 0xFFFF) | paddle_bits;
+    if last_touch.map(|t| t.clicked).unwrap_or(false) {
+        raw.set_button(CanonicalButton::Capture, true);
+    }
+
+    let profile = profile_lock
+        .read()
+        .map(|p| p.clone())
+        .unwrap_or_default();
+    let mapped = profile.apply(raw);
+    let _ = backend.submit(&mapped);
+
+    if imu_updated && profile.gyro.mode == GyroAimMode::Mouse {
+        if let Some((gx, gy)) = compute_gyro_rate(&raw, &profile.gyro) {
+            let scale = 0.012 * profile.gyro.sensitivity.clamp(0.1, 6.0);
+            *mouse_rem_x += gx * scale;
+            *mouse_rem_y += -gy * scale;
+            let dx = mouse_rem_x.trunc() as i32;
+            let dy = mouse_rem_y.trunc() as i32;
+            if dx != 0 || dy != 0 {
+                *mouse_rem_x -= dx as f32;
+                *mouse_rem_y -= dy as f32;
+                inject_mouse_delta(dx, dy);
+            }
+        }
+    }
+
+    mapped
+}
+
+#[cfg(windows)]
+fn inject_mouse_delta(dx: i32, dy: i32) {
+    use winapi::um::winuser::{SendInput, INPUT, INPUT_MOUSE, MOUSEEVENTF_MOVE, MOUSEINPUT};
+    let mut input = INPUT {
+        type_: INPUT_MOUSE,
+        u: unsafe { std::mem::zeroed() },
+    };
+    unsafe {
+        *input.u.mi_mut() = MOUSEINPUT {
+            dx,
+            dy,
+            mouseData: 0,
+            dwFlags: MOUSEEVENTF_MOVE,
+            time: 0,
+            dwExtraInfo: 0,
+        };
+        SendInput(1, &mut input, std::mem::size_of::<INPUT>() as i32);
+    }
+}
+
+#[cfg(not(windows))]
+fn inject_mouse_delta(_dx: i32, _dy: i32) {}
+
+#[allow(clippy::too_many_arguments)]
 fn process_net_event(
     ev: NetEvent,
     net: &Arc<NetHandle>,
     security: &Arc<Mutex<SecurityRuntime>>,
     latest_input: &mut Option<(CanonicalState, ClientAddr)>,
     last_touch: &mut Option<TouchSample>,
-    touch_updated: &mut bool,
+    last_paddles: &mut u8,
+    ext_updated: &mut bool,
     last_imu: &mut Option<ImuSample>,
     imu_updated: &mut bool,
     timed_out: &mut bool,
@@ -750,7 +838,11 @@ fn process_net_event(
                         x,
                         y,
                     });
-                    *touch_updated = true;
+                    *ext_updated = true;
+                }
+                ControlPacket::ExtraButtons { paddles } => {
+                    *last_paddles = paddles & 0x0F;
+                    *ext_updated = true;
                 }
                 ControlPacket::Imu {
                     gyro_x,
@@ -785,7 +877,9 @@ fn process_net_event(
         NetEvent::ClientTimedOut(_) => {
             *latest_input = None;
             *last_touch = None;
-            *touch_updated = false;
+            *last_imu = None;
+            *last_paddles = 0;
+            *ext_updated = false;
             *timed_out = true;
         }
     }
@@ -1044,6 +1138,7 @@ fn update_rate_if_due(
         if let Ok(mut snap) = snapshot.lock() {
             snap.packet_rate_hz = hz;
             snap.dropped_packets = net.dropped_packets();
+            snap.lightbar = net.last_lightbar();
         }
         *pkt_count = 0;
         *rate_tick = Instant::now();

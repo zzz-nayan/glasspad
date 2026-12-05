@@ -1,15 +1,33 @@
 const invoke = window.__TAURI__?.core?.invoke;
 const appWindow = window.__TAURI__?.window?.getCurrentWindow?.();
+const urlParams = new URLSearchParams(window.location.search);
+const isSettingsWindow = urlParams.get("window") === "settings";
+if (isSettingsWindow) {
+  document.body.classList.add("settings-window");
+}
 
-const navControllerBtn = document.getElementById("nav-controller-btn");
 const navSettingsBtn = document.getElementById("nav-settings-btn");
-const menuAdbBtn = document.getElementById("menu-adb-btn");
-const menuRumbleBtn = document.getElementById("menu-rumble-btn");
-const secPillBtn = document.getElementById("sec-pill-btn");
-const secPillText = document.getElementById("sec-pill-text");
+const settingsModal = document.getElementById("settings-modal");
+const closeSettingsBtn = document.getElementById("close-settings-btn");
 
-const controllerView = document.getElementById("controller-view");
-const settingsView = document.getElementById("settings-view");
+const connDropdown = document.getElementById("menu-connections");
+const helpDropdown = document.getElementById("menu-help");
+const navConnectionsBtn = document.getElementById("nav-connections-btn");
+const navHelpBtn = document.getElementById("nav-help-btn");
+const connLanVal = document.getElementById("conn-lan-val");
+const connPortVal = document.getElementById("conn-port-val");
+const connAdbBtn = document.getElementById("conn-adb-btn");
+const connAdbBadge = document.getElementById("conn-adb-badge");
+const connRumbleBtn = document.getElementById("conn-rumble-btn");
+const connSecurityBtn = document.getElementById("conn-security-btn");
+
+const helpUpdatesBtn = document.getElementById("help-updates-btn");
+const helpCliBtn = document.getElementById("help-cli-btn");
+const helpLicensesBtn = document.getElementById("help-licenses-btn");
+
+const footerSecBtn = document.getElementById("footer-sec-btn");
+const footerConnDot = document.getElementById("footer-conn-dot");
+
 const settingsTabs = Array.from(document.querySelectorAll(".settings-tab"));
 const tabPanes = {
   security: document.getElementById("tab-security"),
@@ -35,7 +53,43 @@ const presetSelect = document.getElementById("preset-select");
 const deadzoneRange = document.getElementById("deadzone-range");
 const deadzoneVal = document.getElementById("deadzone-val");
 const targetModeSelect = document.getElementById("target-mode-select");
+const gyroModeSelect = document.getElementById("gyro-mode-select");
+const gyroActivationSelect = document.getElementById("gyro-activation-select");
+const gyroSensRange = document.getElementById("gyro-sens-range");
+const gyroSensVal = document.getElementById("gyro-sens-val");
+const gyroInvertX = document.getElementById("gyro-invert-x");
+const gyroInvertY = document.getElementById("gyro-invert-y");
+const paddleSelects = [
+  document.getElementById("paddle-1-select"),
+  document.getElementById("paddle-2-select"),
+  document.getElementById("paddle-3-select"),
+  document.getElementById("paddle-4-select"),
+];
 const errBanner = document.getElementById("err-banner");
+
+const PADDLE_OPTIONS = [
+  ["south", "South (A / Cross)"],
+  ["east", "East (B / Circle)"],
+  ["west", "West (X / Square)"],
+  ["north", "North (Y / Triangle)"],
+  ["l3", "Left Stick (L3)"],
+  ["r3", "Right Stick (R3)"],
+  ["l1", "Left Bumper (LB / L1)"],
+  ["r1", "Right Bumper (RB / R1)"],
+  ["dpad_up", "D-Pad Up"],
+  ["dpad_down", "D-Pad Down"],
+  ["dpad_left", "D-Pad Left"],
+  ["dpad_right", "D-Pad Right"],
+  ["start", "Menu / Options"],
+  ["select", "View / Create"],
+];
+
+for (const sel of paddleSelects) {
+  if (!sel) continue;
+  sel.innerHTML = PADDLE_OPTIONS.map(
+    ([val, label]) => `<option value="${val}">${label}</option>`
+  ).join("");
+}
 
 const approvalModal = document.getElementById("approval-modal");
 const approvalDeviceName = document.getElementById("approval-device-name");
@@ -68,12 +122,25 @@ const BTN = {
   NORTH: 1 << 15,
 };
 
-function switchView(view) {
-  const showSettings = view === "settings";
-  controllerView.classList.toggle("hidden", showSettings);
-  settingsView.classList.toggle("hidden", !showSettings);
-  navControllerBtn.classList.toggle("active", !showSettings);
-  navSettingsBtn.classList.toggle("active", showSettings);
+async function openSettingsModal(tabName = null) {
+  if (invoke) {
+    try {
+      await invoke("open_settings_window", { tab: tabName });
+      return;
+    } catch (_) {}
+  }
+  if (tabName) switchSettingsTab(tabName);
+  settingsModal.classList.remove("hidden");
+  navSettingsBtn?.classList.add("active");
+}
+
+function closeSettingsModal() {
+  if (isSettingsWindow) {
+    appWindow?.hide?.();
+    return;
+  }
+  settingsModal.classList.add("hidden");
+  navSettingsBtn?.classList.remove("active");
 }
 
 function switchSettingsTab(tabName) {
@@ -84,13 +151,48 @@ function switchSettingsTab(tabName) {
     pane.classList.toggle("hidden", key !== tabName);
   }
 }
+window.switchSettingsTab = switchSettingsTab;
 
-navControllerBtn.addEventListener("click", () => switchView("controller"));
-navSettingsBtn.addEventListener("click", () => switchView("settings"));
-secPillBtn.addEventListener("click", () => {
-  switchView("settings");
-  switchSettingsTab("security");
+if (isSettingsWindow) {
+  settingsModal.classList.remove("hidden");
+  const initialTab = urlParams.get("tab");
+  if (initialTab && tabPanes[initialTab]) {
+    switchSettingsTab(initialTab);
+  }
+}
+
+navSettingsBtn.addEventListener("click", () => {
+  openSettingsModal();
 });
+closeSettingsBtn.addEventListener("click", closeSettingsModal);
+settingsModal.addEventListener("click", (e) => {
+  if (e.target === settingsModal) closeSettingsModal();
+});
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") {
+    closeSettingsModal();
+    connDropdown.classList.remove("open");
+    helpDropdown.classList.remove("open");
+  }
+});
+document.addEventListener("click", (e) => {
+  if (!connDropdown.contains(e.target)) connDropdown.classList.remove("open");
+  if (!helpDropdown.contains(e.target)) helpDropdown.classList.remove("open");
+});
+
+navConnectionsBtn.addEventListener("click", () => {
+  helpDropdown.classList.remove("open");
+  connDropdown.classList.toggle("open");
+});
+navHelpBtn.addEventListener("click", () => {
+  connDropdown.classList.remove("open");
+  helpDropdown.classList.toggle("open");
+});
+connSecurityBtn.addEventListener("click", () => {
+  connDropdown.classList.remove("open");
+  openSettingsModal("security");
+});
+footerSecBtn.addEventListener("click", () => openSettingsModal("security"));
 
 for (const btn of settingsTabs) {
   btn.addEventListener("click", () => switchSettingsTab(btn.dataset.tab));
@@ -151,6 +253,15 @@ function applyControllerModel(isDs4) {
   document.getElementById("lbl-west").textContent = isDs4 ? "□" : "X";
   document.getElementById("lbl-east").textContent = isDs4 ? "○" : "B";
   document.getElementById("lbl-south").textContent = isDs4 ? "✕" : "A";
+
+  const activePadImg = document.getElementById("active-pad-img");
+  const activePadName = document.getElementById("active-pad-name");
+  if (activePadImg) {
+    activePadImg.src = isDs4 ? "assets/ps5img.png" : "assets/xboximg.png";
+  }
+  if (activePadName) {
+    activePadName.textContent = isDs4 ? "DualSense / DS4" : "Xbox Series";
+  }
 }
 
 function formatCode(code) {
@@ -297,8 +408,10 @@ function renderSecurity(status) {
   if (!sec) return;
   const isEncrypted = sec.mode === "encrypted";
 
-  secPillBtn.classList.toggle("encrypted", isEncrypted);
-  secPillText.textContent = isEncrypted ? "ENCRYPTED" : "FREE";
+  footerSecBtn.classList.toggle("encrypted", isEncrypted);
+  footerSecBtn.title = isEncrypted
+    ? "Security: Encrypted (AES-256-GCM)"
+    : "Security: Free (Open)";
 
   modeFreeBtn.classList.toggle("active", !isEncrypted);
   modeEncryptedBtn.classList.toggle("active", isEncrypted);
@@ -336,14 +449,14 @@ function renderSecurity(status) {
 }
 
 function renderStatus(status) {
-  const dot = document.getElementById("status-dot");
-  const statusText = document.getElementById("status-text");
-  dot.classList.toggle("on", status.connected);
-
+  footerConnDot.classList.toggle("on", status.connected);
   const devName = status.security?.connected_device_name;
-  statusText.textContent = status.connected
-    ? `CONNECTED • ${devName ? `${devName} (${status.client_addr || ""})` : status.client_addr || ""}`
-    : `STANDBY • ${status.lan_ip}:${status.port}`;
+  footerConnDot.title = status.connected
+    ? `Connected: ${devName ? `${devName} (${status.client_addr || ""})` : status.client_addr || ""}`
+    : `Standby (${status.lan_ip}:${status.port})`;
+
+  connLanVal.textContent = `${status.lan_ip}:${status.port}`;
+  connPortVal.textContent = String(status.port);
 
   document.getElementById("info-endpoint").textContent = `${status.lan_ip}:${status.port}`;
   document.getElementById("info-pad").textContent = status.phone_layout
@@ -374,9 +487,35 @@ function renderStatus(status) {
   if (document.activeElement !== targetModeSelect) {
     targetModeSelect.value = status.target_mode || (status.force_xbox ? "xbox" : "auto");
   }
+  if (document.activeElement !== gyroModeSelect && status.gyro_mode) {
+    gyroModeSelect.value = status.gyro_mode;
+  }
+  if (document.activeElement !== gyroActivationSelect && status.gyro_activation) {
+    gyroActivationSelect.value = status.gyro_activation;
+  }
+  if (document.activeElement !== gyroSensRange && status.gyro_sensitivity != null) {
+    gyroSensRange.value = String(status.gyro_sensitivity);
+  }
+  if (status.gyro_sensitivity != null) {
+    gyroSensVal.textContent = `${Number(status.gyro_sensitivity).toFixed(1)}x`;
+  }
+  if (document.activeElement !== gyroInvertX) {
+    gyroInvertX.checked = Boolean(status.gyro_invert_x);
+  }
+  if (document.activeElement !== gyroInvertY) {
+    gyroInvertY.checked = Boolean(status.gyro_invert_y);
+  }
+  if (Array.isArray(status.paddle_bindings)) {
+    paddleSelects.forEach((sel, idx) => {
+      if (sel && document.activeElement !== sel && status.paddle_bindings[idx]) {
+        sel.value = status.paddle_bindings[idx];
+      }
+    });
+  }
 
   currentAdb = Boolean(status.adb_active);
-  menuAdbBtn.classList.toggle("active", currentAdb);
+  connAdbBadge.textContent = currentAdb ? "ON" : "OFF";
+  connAdbBadge.classList.toggle("on", currentAdb);
 
   showError(status.last_error);
   renderSecurity(status);
@@ -425,6 +564,15 @@ function renderStatus(status) {
   setGroupPressed("svg-south", (b & BTN.SOUTH) !== 0);
 
   const tp = gp.touchpad;
+  const touchpadRect = document.getElementById("svg-touchpad");
+  if (touchpadRect) {
+    if (isDs4 && Array.isArray(status.lightbar) && status.lightbar.length === 3) {
+      const [r, g, bVal] = status.lightbar;
+      touchpadRect.style.stroke = `rgb(${r}, ${g}, ${bVal})`;
+    } else {
+      touchpadRect.style.stroke = "";
+    }
+  }
   const touchDot = document.getElementById("touch-dot");
   setGroupPressed("svg-touchpad-group", Boolean(tp?.clicked) || (b & BTN.CAPTURE) !== 0);
   if (tp && tp.active) {
@@ -544,8 +692,9 @@ document.getElementById("btn-approve-deny").addEventListener("click", async () =
   }
 });
 
-// Existing Header Actions & Mapping Controls
-menuAdbBtn.addEventListener("click", async () => {
+// Connections & Help Dropdown Actions
+connAdbBtn.addEventListener("click", async () => {
+  connDropdown.classList.remove("open");
   if (!invoke) return;
   try {
     renderStatus(await invoke("toggle_adb", { enable: !currentAdb }));
@@ -554,7 +703,8 @@ menuAdbBtn.addEventListener("click", async () => {
   }
 });
 
-menuRumbleBtn.addEventListener("click", async () => {
+connRumbleBtn.addEventListener("click", async () => {
+  connDropdown.classList.remove("open");
   if (!invoke) return;
   try {
     await invoke("test_rumble");
@@ -562,6 +712,12 @@ menuRumbleBtn.addEventListener("click", async () => {
     showError(String(err));
   }
 });
+
+for (const btn of [helpUpdatesBtn, helpCliBtn, helpLicensesBtn]) {
+  btn?.addEventListener("click", () => {
+    helpDropdown.classList.remove("open");
+  });
+}
 
 presetSelect.addEventListener("change", async () => {
   if (!invoke) return;
@@ -592,6 +748,43 @@ targetModeSelect.addEventListener("change", async () => {
   }
 });
 
+async function pushGyroConfig() {
+  const sens = Number(gyroSensRange.value || 1.0);
+  gyroSensVal.textContent = `${sens.toFixed(1)}x`;
+  if (!invoke) return;
+  try {
+    renderStatus(
+      await invoke("set_gyro_config", {
+        mode: gyroModeSelect.value,
+        activation: gyroActivationSelect.value,
+        sensitivity: sens,
+        invertX: gyroInvertX.checked,
+        invertY: gyroInvertY.checked,
+      })
+    );
+  } catch (err) {
+    showError(String(err));
+  }
+}
+
+gyroModeSelect.addEventListener("change", pushGyroConfig);
+gyroActivationSelect.addEventListener("change", pushGyroConfig);
+gyroSensRange.addEventListener("input", pushGyroConfig);
+gyroInvertX.addEventListener("change", pushGyroConfig);
+gyroInvertY.addEventListener("change", pushGyroConfig);
+
+for (const sel of paddleSelects) {
+  sel?.addEventListener("change", async () => {
+    if (!invoke) return;
+    try {
+      const bindings = paddleSelects.map((s) => s.value);
+      renderStatus(await invoke("set_paddle_bindings", { bindings }));
+    } catch (err) {
+      showError(String(err));
+    }
+  });
+}
+
 document.getElementById("win-min").addEventListener("click", () => {
   appWindow?.minimize?.();
 });
@@ -607,13 +800,17 @@ document.querySelector(".top-header").addEventListener("dblclick", (e) => {
   }
 });
 
-setInterval(refreshStatus, 33);
+setInterval(refreshStatus, isSettingsWindow ? 250 : 33);
 refreshStatus();
 
 const startupSplash = document.getElementById("startup-splash");
 if (startupSplash) {
-  setTimeout(() => {
-    startupSplash.classList.add("fade-out");
-    setTimeout(() => startupSplash.remove(), 300);
-  }, 750);
+  if (isSettingsWindow) {
+    startupSplash.remove();
+  } else {
+    setTimeout(() => {
+      startupSplash.classList.add("fade-out");
+      setTimeout(() => startupSplash.remove(), 300);
+    }, 750);
+  }
 }

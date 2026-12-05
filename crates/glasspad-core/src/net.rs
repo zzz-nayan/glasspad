@@ -99,6 +99,7 @@ pub struct NetHandle {
     tcp_streams: Arc<Mutex<HashMap<SocketAddr, TcpStream>>>,
     udp_send_socket: UdpSocket,
     dropped_packets: Arc<AtomicU64>,
+    last_lightbar: Arc<Mutex<Option<[u8; 3]>>>,
     udp_local_addr: SocketAddr,
     tcp_local_addr: SocketAddr,
     threads: Vec<JoinHandle<()>>,
@@ -117,6 +118,7 @@ impl NetHandle {
             Arc::new(Mutex::new(HashMap::new()));
         let last_seen: Arc<Mutex<Option<Instant>>> = Arc::new(Mutex::new(None));
         let dropped_packets = Arc::new(AtomicU64::new(0));
+        let last_lightbar: Arc<Mutex<Option<[u8; 3]>>> = Arc::new(Mutex::new(None));
 
         let udp_socket = UdpSocket::bind(config.udp_bind)?;
         udp_socket.set_read_timeout(Some(Duration::from_millis(50)))?;
@@ -459,6 +461,7 @@ impl NetHandle {
             let sessions = Arc::clone(&sessions);
             let active_client = Arc::clone(&active_client);
             let tcp_streams = Arc::clone(&tcp_streams);
+            let last_lightbar = Arc::clone(&last_lightbar);
             threads.push(thread::spawn(move || {
                 while running.load(Ordering::Relaxed) {
                     match feedback_rx.recv_timeout(Duration::from_millis(50)) {
@@ -488,6 +491,11 @@ impl NetHandle {
 
                             send_raw_bytes(&udp_feedback_socket, &tcp_streams, c, &wire_bytes);
                         }
+                        Ok(FeedbackEvent::Lightbar { r, g, b }) => {
+                            if let Ok(mut lb) = last_lightbar.lock() {
+                                *lb = Some([r, g, b]);
+                            }
+                        }
                         Ok(FeedbackEvent::Led { .. }) => {}
                         Err(mpsc::RecvTimeoutError::Timeout) => continue,
                         Err(mpsc::RecvTimeoutError::Disconnected) => break,
@@ -516,6 +524,7 @@ impl NetHandle {
                 tcp_streams,
                 udp_send_socket,
                 dropped_packets,
+                last_lightbar,
                 udp_local_addr,
                 tcp_local_addr,
                 threads,
@@ -639,6 +648,10 @@ impl NetHandle {
 
     pub fn dropped_packets(&self) -> u64 {
         self.dropped_packets.load(Ordering::Relaxed)
+    }
+
+    pub fn last_lightbar(&self) -> Option<[u8; 3]> {
+        self.last_lightbar.lock().ok().and_then(|g| *g)
     }
 
     pub fn udp_local_addr(&self) -> SocketAddr {

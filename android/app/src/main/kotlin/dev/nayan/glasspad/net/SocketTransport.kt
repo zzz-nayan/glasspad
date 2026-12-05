@@ -65,6 +65,11 @@ class SocketTransport(
         controlQueue.offer(PacketEncoder.encodeImu(gx, gy, gz, ax, ay, az, s))
     }
 
+    fun sendExtraButtons(paddles: Int) {
+        if (!running.get()) return
+        controlQueue.offer(PacketEncoder.encodeExtraButtons(paddles))
+    }
+
     fun start(
         host: String,
         port: Int,

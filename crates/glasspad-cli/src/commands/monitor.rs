@@ -25,11 +25,20 @@ const ORANGE_BG: &str = "\x1b[1;38;2;255;255;255;48;2;255;84;31m";
 const CYAN_SOFT: &str = "\x1b[38;2;138;180;248m";
 
 pub fn execute(args: MonitorArgs) -> Result<(), String> {
-    let mapping = if args.raw {
+    let mut mapping = if args.raw {
         MappingProfile::with_deadzone(0.0)
     } else {
         load_profile_or_preset(args.profile.as_deref(), PresetKind::Default)?
     };
+    if let Some(mode) = args.gyro_aim {
+        mapping.gyro.mode = mode.into();
+    }
+    if let Some(sens) = args.gyro_sens {
+        mapping.gyro.sensitivity = sens.clamp(0.2, 4.0);
+    }
+    if let Some(act) = args.gyro_activation {
+        mapping.gyro.activation = act.into();
+    }
     let profile_name = if args.raw {
         "raw (0% dz)".to_string()
     } else {
@@ -164,9 +173,16 @@ pub fn render_monitor_frame(
         SecurityMode::Encrypted => format!("{ORANGE}ENC ({}){RESET}", sec.pairing_code),
     };
 
+    let lightbar_tag = match (is_ps, snap.lightbar) {
+        (true, Some([r, g, b])) => {
+            format!("  │  \x1b[38;2;{r};{g};{b}m●{RESET} {DIM}LED({r},{g},{b}){RESET}")
+        }
+        _ => String::new(),
+    };
+
     let _ = writeln!(
         out,
-        "  {ORANGE}GLASSPAD{RESET} {LABEL}MONITOR{RESET}  │  {conn_badge}  │  {sec_tag}\x1b[K"
+        "  {ORANGE}GLASSPAD{RESET} {LABEL}MONITOR{RESET}  │  {conn_badge}  │  {sec_tag}{lightbar_tag}\x1b[K"
     );
     let _ = writeln!(
         out,
@@ -674,6 +690,7 @@ mod tests {
             client: None,
             packet_rate_hz: 240,
             dropped_packets: 0,
+            lightbar: None,
             latest_state,
         }
     }

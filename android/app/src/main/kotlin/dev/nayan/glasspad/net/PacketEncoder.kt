@@ -17,6 +17,7 @@ object PacketEncoder {
     const val RUMBLE_PACKET_LEN = 4
     const val HANDSHAKE_PACKET_LEN = 8
     const val TOUCHPAD_PACKET_LEN = 10
+    const val EXTRA_BUTTONS_PACKET_LEN = 6
     const val IMU_PACKET_LEN = 18
     const val EXT_KIND_AUTH: Byte = 0x10
     const val MAX_AUTH_JSON_LEN = 4096
@@ -51,6 +52,17 @@ object PacketEncoder {
         buf.putShort(x.coerceIn(0, 1919).toShort())
         buf.putShort(y.coerceIn(0, 942).toShort())
         return buf.array()
+    }
+
+    fun encodeExtraButtons(paddles: Int): ByteArray {
+        return byteArrayOf(
+            0x47.toByte(),
+            0x50.toByte(),
+            0x01.toByte(),
+            0x05.toByte(),
+            (paddles and 0x0F).toByte(),
+            0x00.toByte(),
+        )
     }
 
     fun encodeImu(

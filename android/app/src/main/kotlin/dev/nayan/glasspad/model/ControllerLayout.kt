@@ -1,5 +1,8 @@
 package dev.nayan.glasspad.model
 
+import androidx.annotation.DrawableRes
+import dev.nayan.glasspad.R
+
 enum class StickArrangement {
     ASYMMETRIC_XBOX,
     SYMMETRIC_PLAYSTATION,
@@ -24,6 +27,7 @@ data class FaceButtonSpec(
 data class ControllerLayoutSpec(
     val id: String,
     val targetHint: Byte,
+    @DrawableRes val imageRes: Int,
     val title: String,
     val presetTag: String,
     val subtitle: String,
@@ -46,6 +50,7 @@ object ControllerLayouts {
     val Ps5 = ControllerLayoutSpec(
         id = "ps5",
         targetHint = 2,
+        imageRes = R.drawable.controller_ps5,
         title = "PS5 DUALSENSE",
         presetTag = "DUALSENSE (DEFAULT)",
         subtitle = "Symmetric sticks • PlayStation symbols • L1/L2 R1/R2",
@@ -67,6 +72,7 @@ object ControllerLayouts {
     val Xbox = ControllerLayoutSpec(
         id = "xbox",
         targetHint = 1,
+        imageRes = R.drawable.controller_xbox,
         title = "XBOX SERIES",
         presetTag = "XBOX (XINPUT)",
         subtitle = "Asymmetric sticks • ABXY • LB/LT RB/RT",

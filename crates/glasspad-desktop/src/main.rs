@@ -20,6 +20,8 @@ fn main() {
             commands::set_target_mode,
             commands::set_preset,
             commands::set_deadzone,
+            commands::set_gyro_config,
+            commands::set_paddle_bindings,
             commands::toggle_adb,
             commands::test_rumble,
             commands::set_security_mode,
@@ -29,6 +31,7 @@ fn main() {
             commands::set_device_enabled,
             commands::set_device_duration,
             commands::revoke_device,
+            commands::open_settings_window,
         ])
         .setup(|app| {
             tray::setup_tray(app)?;
@@ -37,6 +40,11 @@ fn main() {
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {
                 let _ = window.hide();
+                if window.label() == "main" {
+                    if let Some(settings) = window.app_handle().get_webview_window("settings") {
+                        let _ = settings.hide();
+                    }
+                }
                 api.prevent_close();
             }
         })

@@ -17,4 +17,4 @@ getrandom.workspace = true
 qrcode.workspace = true
 
 [target.'cfg(windows)'.dependencies]
-winapi = { version = "0.3", features = ["handleapi", "ioapiset", "synchapi", "errhandlingapi", "winerror"] }
+winapi = { version = "0.3", features = ["handleapi", "ioapiset", "synchapi", "errhandlingapi", "winerror", "winuser"] }

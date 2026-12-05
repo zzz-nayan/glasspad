@@ -1,5 +1,5 @@
 use std::sync::Arc;
-use tauri::State;
+use tauri::{AppHandle, Manager, State, WebviewUrl, WebviewWindowBuilder};
 
 use crate::state::{DesktopState, StatusPayload};
 
@@ -26,6 +26,26 @@ pub fn set_preset(state: State<'_, Arc<DesktopState>>, preset: String) -> Result
 #[tauri::command]
 pub fn set_deadzone(state: State<'_, Arc<DesktopState>>, deadzone: f32) -> Result<StatusPayload, String> {
     state.set_deadzone(deadzone)
+}
+
+#[tauri::command]
+pub fn set_gyro_config(
+    state: State<'_, Arc<DesktopState>>,
+    mode: String,
+    activation: String,
+    sensitivity: f32,
+    invert_x: bool,
+    invert_y: bool,
+) -> Result<StatusPayload, String> {
+    state.set_gyro_config(&mode, &activation, sensitivity, invert_x, invert_y)
+}
+
+#[tauri::command]
+pub fn set_paddle_bindings(
+    state: State<'_, Arc<DesktopState>>,
+    bindings: [String; 4],
+) -> Result<StatusPayload, String> {
+    state.set_paddle_bindings(bindings)
 }
 
 #[tauri::command]
@@ -90,4 +110,30 @@ pub fn revoke_device(
     device_id: String,
 ) -> Result<StatusPayload, String> {
     state.revoke_device(&device_id)
+}
+
+#[tauri::command]
+pub async fn open_settings_window(app: AppHandle, tab: Option<String>) -> Result<(), String> {
+    let tab_name = tab.unwrap_or_else(|| "security".to_string());
+    if let Some(win) = app.get_webview_window("settings") {
+        let _ = win.eval(&format!("window.switchSettingsTab?.({tab_name:?});"));
+        win.show().map_err(|e| e.to_string())?;
+        win.set_focus().map_err(|e| e.to_string())?;
+        return Ok(());
+    }
+
+    let url = format!("index.html?window=settings&tab={tab_name}");
+    let win = WebviewWindowBuilder::new(&app, "settings", WebviewUrl::App(url.into()))
+        .title("Glasspad Settings")
+        .inner_size(580.0, 440.0)
+        .min_inner_size(460.0, 360.0)
+        .decorations(false)
+        .resizable(true)
+        .skip_taskbar(true)
+        .center()
+        .build()
+        .map_err(|e| e.to_string())?;
+
+    let _ = win.set_focus();
+    Ok(())
 }

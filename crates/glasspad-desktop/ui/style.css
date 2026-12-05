@@ -37,16 +37,17 @@ html, body {
   border: 1px solid rgba(255, 255, 255, 0.08);
 }
 
-/* IDE-style Top Header */
+/* Seamless Top Header */
 .top-header {
-  height: 38px;
-  background: var(--header-bg);
-  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  height: 36px;
+  background: transparent;
   display: flex;
   align-items: center;
   justify-content: space-between;
   padding: 0 10px 0 14px;
   flex-shrink: 0;
+  position: relative;
+  z-index: 30;
 }
 
 .header-left, .header-right {
@@ -86,9 +87,89 @@ html, body {
   color: var(--text);
 }
 .menu-item.active {
+  background: var(--glass-strong);
+  color: var(--text);
+}
+
+.menu-dropdown {
+  position: relative;
+}
+
+.dropdown-menu {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  min-width: 224px;
+  background: rgba(28, 29, 33, 0.96);
+  backdrop-filter: blur(14px);
+  border: 1px solid var(--glass-border);
+  border-radius: 10px;
+  padding: 6px;
+  display: none;
+  flex-direction: column;
+  gap: 2px;
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.55);
+  z-index: 60;
+}
+
+.menu-dropdown:hover .dropdown-menu,
+.menu-dropdown.open .dropdown-menu {
+  display: flex;
+}
+
+.dropdown-item,
+.dropdown-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  padding: 6px 9px;
+  border-radius: 6px;
+  font-size: 12px;
+  color: var(--text);
+  background: transparent;
+  border: none;
+  text-align: left;
+}
+
+.dropdown-row {
+  color: var(--muted);
+}
+
+.dropdown-item {
+  cursor: pointer;
+}
+.dropdown-item:hover {
+  background: var(--glass-strong);
+}
+
+.dropdown-meta {
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 10.5px;
+  color: var(--muted);
+}
+
+.dropdown-pill {
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 10px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--glass);
+  border: 1px solid var(--glass-border);
+  color: var(--muted);
+}
+.dropdown-pill.on {
   background: var(--leather);
   color: var(--leather-ink);
-  font-weight: 600;
+  border-color: var(--leather);
+}
+
+.dropdown-sep {
+  height: 1px;
+  background: rgba(255, 255, 255, 0.08);
+  margin: 4px 2px;
 }
 
 .sec-pill {
@@ -261,21 +342,62 @@ html, body {
   padding: 4px 10px;
 }
 
-/* Tabbed Settings Page */
-.settings-view {
-  flex: 1;
+.active-pad-chip {
+  position: absolute;
+  left: 14px;
+  bottom: 12px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 10px;
+  border-radius: 10px;
+  background: rgba(24, 25, 28, 0.72);
+  border: 1px solid var(--glass-border);
+  backdrop-filter: blur(10px);
+  pointer-events: none;
+}
+
+.active-pad-img {
+  width: 34px;
+  height: 24px;
+  object-fit: contain;
+  display: block;
+}
+
+.active-pad-name {
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 10.5px;
+  color: var(--muted);
+  letter-spacing: 0.3px;
+}
+
+/* Popup Settings Sub-Window */
+.settings-modal-card {
+  width: min(640px, 92%);
+  height: min(440px, 86%);
+  background: rgba(28, 29, 33, 0.96);
+  backdrop-filter: blur(16px);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 14px;
+  padding: 14px 18px 16px;
   display: flex;
   flex-direction: column;
-  padding: 16px 22px;
-  gap: 14px;
-  overflow: hidden;
+  gap: 12px;
+  box-shadow: 0 22px 60px rgba(0, 0, 0, 0.72);
+}
+
+.settings-modal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  padding-bottom: 10px;
 }
 
 .settings-tabs {
   display: flex;
   gap: 8px;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
-  padding-bottom: 10px;
 }
 
 .settings-tab {
@@ -565,6 +687,43 @@ html, body {
   color: var(--danger);
 }
 
+/* Standalone Settings Window Mode */
+body.settings-window .top-header,
+body.settings-window #controller-view,
+body.settings-window .device-strip,
+body.settings-window #startup-splash {
+  display: none !important;
+}
+
+body.settings-window #settings-modal {
+  position: static;
+  inset: auto;
+  flex: 1;
+  background: transparent;
+  backdrop-filter: none;
+  display: flex;
+  padding: 0;
+}
+
+body.settings-window .settings-modal-card {
+  width: 100%;
+  height: 100%;
+  background: transparent;
+  backdrop-filter: none;
+  border: none;
+  border-radius: 0;
+  box-shadow: none;
+  padding: 10px 16px 14px;
+}
+
+body.settings-window .settings-modal-head {
+  -webkit-app-region: drag;
+}
+
+body.settings-window .settings-modal-head button {
+  -webkit-app-region: no-drag;
+}
+
 /* Approval Modal */
 .modal-backdrop {
   position: fixed;
@@ -672,21 +831,91 @@ html, body {
 
 .hidden { display: none !important; }
 
-/* Small Connected Device Footer */
+/* Right-Aligned Seamless Footer */
 .device-strip {
-  height: 30px;
+  height: 24px;
   display: flex;
   align-items: center;
-  justify-content: center;
+  justify-content: flex-end;
+  gap: 7px;
+  padding: 0 14px 4px;
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 10.5px;
+  color: var(--muted);
+  background: transparent;
+  flex-shrink: 0;
+}
+
+.footer-icon-btn {
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 18px;
+  background: transparent;
+  border: none;
+  border-radius: 4px;
+  color: var(--muted);
+  cursor: pointer;
+}
+.footer-icon-btn:hover {
+  background: var(--glass);
+  color: var(--text);
+}
+.footer-icon-btn.encrypted {
+  color: var(--orange);
+}
+
+.conn-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #6b6e76;
+  flex-shrink: 0;
+}
+.conn-dot.on {
+  background: #3fb950;
+  box-shadow: 0 0 6px rgba(63, 185, 80, 0.65);
+}
+.sep { opacity: 0.4; }
+
+.inline-controls {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.chk-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  color: var(--muted);
+  cursor: pointer;
+  user-select: none;
+}
+
+.card-head.compact {
+  margin-bottom: 10px;
+}
+
+.paddle-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 8px;
+}
+
+.paddle-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
   font-family: ui-monospace, Consolas, monospace;
   font-size: 11px;
   color: var(--muted);
-  border-top: 1px solid rgba(255, 255, 255, 0.06);
-  background: rgba(24, 25, 28, 0.65);
-  flex-shrink: 0;
 }
-.sep { opacity: 0.4; }
+
+.paddle-cell .dark-input {
+  width: 100%;
+}
 
 /* Startup Controller SVG Splash */
 .startup-splash {

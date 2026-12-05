@@ -1,8 +1,10 @@
 use std::mem;
 use std::os::windows::io::AsRawHandle;
 use std::ptr;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
-use std::thread::JoinHandle;
+use std::sync::Arc;
+use std::thread::{self, JoinHandle};
 use vigem_client::{
     Client, DS4Report, TargetId, XButtons, XGamepad, Xbox360Wired,
 };
@@ -10,7 +12,7 @@ use winapi::shared::ntdef::HANDLE;
 use winapi::shared::winerror;
 use winapi::um::errhandlingapi::GetLastError;
 use winapi::um::handleapi::CloseHandle;
-use winapi::um::ioapiset::{DeviceIoControl, GetOverlappedResult};
+use winapi::um::ioapiset::{CancelIoEx, DeviceIoControl, GetOverlappedResult};
 use winapi::um::minwinbase::OVERLAPPED;
 use winapi::um::synchapi::CreateEventW;
 
@@ -21,6 +23,7 @@ const IOCTL_PLUGIN_TARGET: u32 = 0x2AA004;
 const IOCTL_UNPLUG_TARGET: u32 = 0x2AA008;
 const IOCTL_WAIT_DEVICE_READY: u32 = 0x2AA010;
 const IOCTL_DS4_SUBMIT_REPORT: u32 = 0x2AA80C;
+const IOCTL_DS4_REQUEST_NOTIFICATION: u32 = 0x2AE810;
 const TARGET_TYPE_DUALSHOCK4_WIRED: i32 = 2;
 
 #[repr(C)]
@@ -54,6 +57,18 @@ struct Ds4SubmitReportLegacy {
     report: DS4Report,
 }
 
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Ds4RequestNotification {
+    size: u32,
+    serial_no: u32,
+    large_motor: u8,
+    small_motor: u8,
+    red: u8,
+    green: u8,
+    blue: u8,
+}
+
 struct Ds4ExDevice {
     client: Client,
     event: HANDLE,
@@ -61,12 +76,14 @@ struct Ds4ExDevice {
     touch_counter: u8,
     report_counter: u8,
     ex_mode_supported: Option<bool>,
+    notify_stop: Arc<AtomicBool>,
+    notify_thread: Option<JoinHandle<()>>,
 }
 
 unsafe impl Send for Ds4ExDevice {}
 
 impl Ds4ExDevice {
-    fn connect() -> Result<Self, BackendError> {
+    fn connect(feedback_tx: Option<Sender<FeedbackEvent>>) -> Result<Self, BackendError> {
         let client = Client::connect().map_err(|e| BackendError::Driver(e.to_string()))?;
         let event = unsafe { CreateEventW(ptr::null_mut(), 0, 0, ptr::null()) };
         if event.is_null() {
@@ -117,6 +134,16 @@ impl Ds4ExDevice {
             Some(false)
         };
 
+        let notify_stop = Arc::new(AtomicBool::new(false));
+        let notify_thread = feedback_tx.map(|tx| {
+            let stop_flag = Arc::clone(&notify_stop);
+            let raw_device = device as isize;
+            let serial_no = plugin.serial_no;
+            thread::spawn(move || {
+                ds4_notification_loop(raw_device as HANDLE, serial_no, stop_flag, tx);
+            })
+        });
+
         Ok(Self {
             client,
             event,
@@ -124,6 +151,8 @@ impl Ds4ExDevice {
             touch_counter: 0,
             report_counter: 0,
             ex_mode_supported,
+            notify_stop,
+            notify_thread,
         })
     }
 
@@ -166,6 +195,14 @@ impl Ds4ExDevice {
     }
 
     fn unplug(&mut self) -> Result<(), BackendError> {
+        self.notify_stop.store(true, Ordering::Relaxed);
+        if let Some(handle) = self.notify_thread.take() {
+            let dev = self.client.as_raw_handle() as HANDLE;
+            unsafe {
+                let _ = CancelIoEx(dev, ptr::null_mut());
+            }
+            let _ = handle.join();
+        }
         if self.serial_no == 0 {
             return Ok(());
         }
@@ -187,6 +224,73 @@ impl Drop for Ds4ExDevice {
             unsafe { CloseHandle(self.event) };
             self.event = ptr::null_mut();
         }
+    }
+}
+
+fn ds4_notification_loop(
+    device: HANDLE,
+    serial_no: u32,
+    stop: Arc<AtomicBool>,
+    tx: Sender<FeedbackEvent>,
+) {
+    let event = unsafe { CreateEventW(ptr::null_mut(), 0, 0, ptr::null()) };
+    if event.is_null() {
+        return;
+    }
+
+    while !stop.load(Ordering::Relaxed) {
+        let mut notif = Ds4RequestNotification {
+            size: mem::size_of::<Ds4RequestNotification>() as u32,
+            serial_no,
+            large_motor: 0,
+            small_motor: 0,
+            red: 0,
+            green: 0,
+            blue: 0,
+        };
+        let mut transferred = 0u32;
+        let mut overlapped: OVERLAPPED = unsafe { mem::zeroed() };
+        overlapped.hEvent = event;
+
+        let ok = unsafe {
+            DeviceIoControl(
+                device,
+                IOCTL_DS4_REQUEST_NOTIFICATION,
+                &mut notif as *mut _ as _,
+                mem::size_of::<Ds4RequestNotification>() as u32,
+                &mut notif as *mut _ as _,
+                mem::size_of::<Ds4RequestNotification>() as u32,
+                &mut transferred,
+                &mut overlapped,
+            )
+        };
+        if ok == 0 {
+            let err = unsafe { GetLastError() };
+            if err != winerror::ERROR_IO_PENDING {
+                break;
+            }
+            let wait_ok = unsafe { GetOverlappedResult(device, &mut overlapped, &mut transferred, 1) };
+            if wait_ok == 0 {
+                break;
+            }
+        }
+        if stop.load(Ordering::Relaxed) {
+            break;
+        }
+
+        let _ = tx.send(FeedbackEvent::Rumble {
+            large_motor: notif.large_motor,
+            small_motor: notif.small_motor,
+        });
+        let _ = tx.send(FeedbackEvent::Lightbar {
+            r: notif.red,
+            g: notif.green,
+            b: notif.blue,
+        });
+    }
+
+    unsafe {
+        CloseHandle(event);
     }
 }
 
@@ -333,7 +437,7 @@ impl VigemBackend {
                 })
             }
             TargetKind::DualShock4 => {
-                let pad = Ds4ExDevice::connect()?;
+                let pad = Ds4ExDevice::connect(feedback_tx)?;
                 Ok(Self {
                     target: Some(VigemTarget::Ds4(pad)),
                     kind,
@@ -349,7 +453,10 @@ impl ControllerBackend for VigemBackend {
     fn capabilities(&self) -> BackendCapabilities {
         BackendCapabilities {
             target: self.kind,
-            supports_rumble: matches!(self.kind, TargetKind::Xbox360 | TargetKind::XboxSeries),
+            supports_rumble: matches!(
+                self.kind,
+                TargetKind::Xbox360 | TargetKind::XboxSeries | TargetKind::DualShock4
+            ),
             supports_analog_triggers: true,
             supports_imu: false,
         }
@@ -631,7 +738,8 @@ mod tests {
             fn joyGetPosEx(joy_id: u32, pji: *mut JoyInfoEx) -> u32;
         }
 
-        let mut dev = Ds4ExDevice::connect().expect("connect DS4");
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let mut dev = Ds4ExDevice::connect(Some(tx)).expect("connect DS4");
         eprintln!("connected DS4: ex_mode_supported = {:?}", dev.ex_mode_supported);
         let mut state = CanonicalState::default();
         state.set_button(CanonicalButton::South, true);

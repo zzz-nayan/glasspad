@@ -22,6 +22,15 @@ pub fn execute(args: RunArgs) -> Result<(), String> {
         mapping.left_stick.inner_deadzone = dz;
         mapping.right_stick.inner_deadzone = dz;
     }
+    if let Some(mode) = args.gyro_aim {
+        mapping.gyro.mode = mode.into();
+    }
+    if let Some(sens) = args.gyro_sens {
+        mapping.gyro.sensitivity = sens.clamp(0.2, 4.0);
+    }
+    if let Some(act) = args.gyro_activation {
+        mapping.gyro.activation = act.into();
+    }
 
     let mut adb_active = false;
     if args.adb {

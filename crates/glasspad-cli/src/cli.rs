@@ -121,6 +121,18 @@ pub struct RunArgs {
     #[arg(long)]
     pub deadzone: Option<f32>,
 
+    /// Gyro aiming output mode (`off`, `stick`, or `mouse`)
+    #[arg(long, value_enum)]
+    pub gyro_aim: Option<CliGyroAimMode>,
+
+    /// Gyro aiming sensitivity multiplier (0.2..=4.0)
+    #[arg(long)]
+    pub gyro_sens: Option<f32>,
+
+    /// When gyro aiming is active (`always`, `lt`, or `lb`)
+    #[arg(long, value_enum)]
+    pub gyro_activation: Option<CliGyroActivation>,
+
     /// Automatically run `adb reverse tcp:<port> tcp:<port>` and remove on exit
     #[arg(long, default_value_t = false)]
     pub adb: bool,
@@ -160,6 +172,40 @@ pub enum MonitorLayout {
     Xbox,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum CliGyroAimMode {
+    Off,
+    Stick,
+    Mouse,
+}
+
+impl From<CliGyroAimMode> for glasspad_core::GyroAimMode {
+    fn from(value: CliGyroAimMode) -> Self {
+        match value {
+            CliGyroAimMode::Off => Self::Off,
+            CliGyroAimMode::Stick => Self::RightStick,
+            CliGyroAimMode::Mouse => Self::Mouse,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum CliGyroActivation {
+    Always,
+    Lt,
+    Lb,
+}
+
+impl From<CliGyroActivation> for glasspad_core::GyroActivation {
+    fn from(value: CliGyroActivation) -> Self {
+        match value {
+            CliGyroActivation::Always => Self::Always,
+            CliGyroActivation::Lt => Self::LeftTrigger,
+            CliGyroActivation::Lb => Self::LeftBumper,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Args)]
 pub struct MonitorArgs {
     /// UDP & TCP listen port
@@ -177,6 +223,18 @@ pub struct MonitorArgs {
     /// Controller layout to draw (`auto`, `ps`, or `xbox`)
     #[arg(long, value_enum, default_value_t = MonitorLayout::Auto)]
     pub layout: MonitorLayout,
+
+    /// Gyro aiming output mode (`off`, `stick`, or `mouse`)
+    #[arg(long, value_enum)]
+    pub gyro_aim: Option<CliGyroAimMode>,
+
+    /// Gyro aiming sensitivity multiplier (0.2..=4.0)
+    #[arg(long)]
+    pub gyro_sens: Option<f32>,
+
+    /// When gyro aiming is active (`always`, `lt`, or `lb`)
+    #[arg(long, value_enum)]
+    pub gyro_activation: Option<CliGyroActivation>,
 
     /// Security mode (`free` or `encrypted`). Defaults to saved setting
     #[arg(long, value_enum)]
@@ -281,6 +339,17 @@ mod tests {
         assert!(Cli::try_parse_from(["glasspad", "monitor", "--raw"]).is_ok());
         assert!(Cli::try_parse_from(["glasspad", "monitor", "--layout", "ps"]).is_ok());
         assert!(Cli::try_parse_from(["glasspad", "monitor", "--layout", "xbox"]).is_ok());
+        assert!(Cli::try_parse_from([
+            "glasspad",
+            "--gyro-aim",
+            "stick",
+            "--gyro-sens",
+            "1.5",
+            "--gyro-activation",
+            "lt",
+            "--dry-run"
+        ])
+        .is_ok());
         assert!(Cli::try_parse_from(["glasspad", "rumble-test", "--large", "255"]).is_ok());
         assert!(Cli::try_parse_from(["glasspad", "--encrypted", "--dry-run"]).is_ok());
         assert!(Cli::try_parse_from(["glasspad", "trust", "list"]).is_ok());

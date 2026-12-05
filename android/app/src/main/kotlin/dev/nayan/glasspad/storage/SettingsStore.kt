@@ -43,6 +43,12 @@ class SettingsStore(context: Context) {
         prefs.edit().putBoolean("gyro_enabled", enabled).apply()
     }
 
+    fun loadPaddlesEnabled(): Boolean = prefs.getBoolean("paddles_enabled", false)
+
+    fun savePaddlesEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean("paddles_enabled", enabled).apply()
+    }
+
     fun loadOrCreateDeviceId(): String {
         val existing = prefs.getString("device_id", null)
         if (!existing.isNullOrBlank()) return existing

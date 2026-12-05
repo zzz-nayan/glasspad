@@ -21,6 +21,7 @@ class ControllerSession(
     private val stateLock = Any()
     private val deviceId = settings.loadOrCreateDeviceId()
     private val deviceName = settings.deviceDisplayName()
+    private var paddleMask = 0
 
     var host by mutableStateOf(settings.loadHost())
     var port by mutableStateOf(settings.loadPort())
@@ -28,6 +29,8 @@ class ControllerSession(
     var triggerTension by mutableStateOf(settings.loadTriggerTension())
         private set
     var gyroEnabled by mutableStateOf(settings.loadGyroEnabled())
+        private set
+    var paddlesEnabled by mutableStateOf(settings.loadPaddlesEnabled())
         private set
     var selectedLayout by mutableStateOf(ControllerLayouts.byId(settings.loadLayoutId()))
         private set
@@ -128,6 +131,32 @@ class ControllerSession(
         }
     }
 
+    fun togglePaddles() {
+        val next = !paddlesEnabled
+        paddlesEnabled = next
+        settings.savePaddlesEnabled(next)
+        if (!next) {
+            val sendZero = synchronized(stateLock) {
+                val changed = paddleMask != 0
+                paddleMask = 0
+                changed
+            }
+            if (sendZero) transport.sendExtraButtons(0)
+        }
+    }
+
+    fun setPaddle(index: Int, pressed: Boolean) {
+        if (index !in 0..3) return
+        val bit = 1 shl index
+        val nextMask = synchronized(stateLock) {
+            val updated = if (pressed) paddleMask or bit else paddleMask and bit.inv()
+            if (updated == paddleMask) return
+            paddleMask = updated
+            updated
+        }
+        transport.sendExtraButtons(nextMask)
+    }
+
     fun selectLayout(layout: ControllerLayoutSpec) {
         selectedLayout = layout
         settings.saveLayoutId(layout.id)
@@ -222,6 +251,7 @@ class ControllerSession(
         transport.stop()
         synchronized(stateLock) {
             gamepadState = GamepadState()
+            paddleMask = 0
         }
         transport.updateState(GamepadState())
         isConnected = false

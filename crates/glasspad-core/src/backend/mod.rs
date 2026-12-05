@@ -82,6 +82,7 @@ pub struct BackendCapabilities {
 pub enum FeedbackEvent {
     Rumble { large_motor: u8, small_motor: u8 },
     Led { player_index: u8 },
+    Lightbar { r: u8, g: u8, b: u8 },
 }
 
 #[derive(Debug, Error)]

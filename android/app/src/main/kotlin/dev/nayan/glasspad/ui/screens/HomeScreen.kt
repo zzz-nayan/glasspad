@@ -472,6 +472,36 @@ fun HomeScreen(
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "BACK PADDLES (P1-P4)",
+                        color = GlasspadColors.TextMuted,
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 11.sp,
+                    )
+                    Text(
+                        text = if (session.paddlesEnabled) "ON" else "OFF",
+                        color = if (session.paddlesEnabled) GlasspadColors.LeatherInk else GlasspadColors.TextPrimary,
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier
+                            .then(
+                                if (session.paddlesEnabled) {
+                                    Modifier.beigeLeatherSurface(pillShape)
+                                } else {
+                                    Modifier.glassSurface(pillShape, fill = GlasspadColors.GlassFillStrong)
+                                },
+                            )
+                            .clickable { session.togglePaddles() }
+                            .padding(horizontal = 12.dp, vertical = 5.dp),
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(14.dp),
                 ) {

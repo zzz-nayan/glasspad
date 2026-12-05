@@ -75,7 +75,81 @@ pub struct ChordMapping {
     pub output: CanonicalButton,
 }
 
-/// JSON-serializable controller mapping, deadzone, curve, and chord profile.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GyroAimMode {
+    Off,
+    RightStick,
+    Mouse,
+}
+
+impl Default for GyroAimMode {
+    fn default() -> Self {
+        Self::Off
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GyroActivation {
+    Always,
+    LeftTrigger,
+    LeftBumper,
+}
+
+impl Default for GyroActivation {
+    fn default() -> Self {
+        Self::Always
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct GyroConfig {
+    #[serde(default)]
+    pub mode: GyroAimMode,
+    #[serde(default)]
+    pub activation: GyroActivation,
+    #[serde(default = "default_gyro_sens")]
+    pub sensitivity: f32,
+    #[serde(default = "default_gyro_deadzone")]
+    pub deadzone: i16,
+    #[serde(default)]
+    pub invert_x: bool,
+    #[serde(default)]
+    pub invert_y: bool,
+}
+
+fn default_gyro_sens() -> f32 {
+    1.0
+}
+
+fn default_gyro_deadzone() -> i16 {
+    60
+}
+
+impl Default for GyroConfig {
+    fn default() -> Self {
+        Self {
+            mode: GyroAimMode::Off,
+            activation: GyroActivation::Always,
+            sensitivity: default_gyro_sens(),
+            deadzone: default_gyro_deadzone(),
+            invert_x: false,
+            invert_y: false,
+        }
+    }
+}
+
+pub fn default_paddle_bindings() -> [CanonicalButton; 4] {
+    [
+        CanonicalButton::South,
+        CanonicalButton::East,
+        CanonicalButton::L3,
+        CanonicalButton::R3,
+    ]
+}
+
+/// JSON-serializable controller mapping, deadzone, curve, gyro, paddle, and chord profile.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MappingProfile {
     pub schema_version: u32,
@@ -88,6 +162,10 @@ pub struct MappingProfile {
     pub left_trigger: TriggerConfig,
     #[serde(default)]
     pub right_trigger: TriggerConfig,
+    #[serde(default)]
+    pub gyro: GyroConfig,
+    #[serde(default = "default_paddle_bindings")]
+    pub paddle_bindings: [CanonicalButton; 4],
     #[serde(default)]
     pub button_map: HashMap<CanonicalButton, CanonicalButton>,
     #[serde(default)]
@@ -103,6 +181,8 @@ impl Default for MappingProfile {
             right_stick: StickConfig::default(),
             left_trigger: TriggerConfig::default(),
             right_trigger: TriggerConfig::default(),
+            gyro: GyroConfig::default(),
+            paddle_bindings: default_paddle_bindings(),
             button_map: HashMap::new(),
             chords: Vec::new(),
         }
@@ -152,13 +232,23 @@ impl MappingProfile {
     }
 
     /// Transforms raw `CanonicalState` through stick shaping, trigger shaping,
-    /// button remaps, and chord layers.
+    /// gyro-to-stick injection, button/paddle remaps, and chord layers.
     pub fn apply(&self, raw: CanonicalState) -> CanonicalState {
         let (lx, ly) = shape_stick(raw.lx, raw.ly, &self.left_stick);
-        let (rx, ry) = shape_stick(raw.rx, raw.ry, &self.right_stick);
+        let (mut rx, mut ry) = shape_stick(raw.rx, raw.ry, &self.right_stick);
         let lt = shape_trigger(raw.lt, &self.left_trigger);
         let rt = shape_trigger(raw.rt, &self.right_trigger);
         let buttons = self.map_buttons(raw.buttons);
+
+        if self.gyro.mode == GyroAimMode::RightStick {
+            if let Some((gx, gy)) = compute_gyro_rate(&raw, &self.gyro) {
+                let scale = 14.0 * self.gyro.sensitivity.clamp(0.1, 6.0);
+                let add_x = (gx * scale).round() as i32;
+                let add_y = (gy * scale).round() as i32;
+                rx = (rx as i32 + add_x).clamp(-32768, 32767) as i16;
+                ry = (ry as i32 + add_y).clamp(-32768, 32767) as i16;
+            }
+        }
 
         CanonicalState {
             buttons,
@@ -188,20 +278,69 @@ impl MappingProfile {
         }
 
         let remaining = raw_buttons & !suppressed_mask;
-        let mapped = if self.button_map.is_empty() {
-            remaining
-        } else {
-            let mut out = 0u32;
-            for btn in CanonicalButton::ALL {
-                if (remaining & btn.mask()) != 0 {
-                    let target = self.button_map.get(&btn).copied().unwrap_or(btn);
-                    out |= target.mask();
-                }
+        let paddles = [
+            CanonicalButton::Paddle1,
+            CanonicalButton::Paddle2,
+            CanonicalButton::Paddle3,
+            CanonicalButton::Paddle4,
+        ];
+        let mut out = 0u32;
+        for btn in CanonicalButton::ALL {
+            if (remaining & btn.mask()) != 0 {
+                let target = if let Some(&explicit) = self.button_map.get(&btn) {
+                    explicit
+                } else if let Some(idx) = paddles.iter().position(|&p| p == btn) {
+                    self.paddle_bindings[idx]
+                } else {
+                    btn
+                };
+                out |= target.mask();
             }
-            out
-        };
+        }
 
-        mapped | chord_outputs
+        out | chord_outputs
+    }
+}
+
+/// Computes normalized angular velocity `(yaw_x, pitch_y)` in DS4 gyro LSB units after
+/// activation gating, deadzone, and axis inversion (`None` if gated off or no IMU sample).
+pub fn compute_gyro_rate(raw: &CanonicalState, cfg: &GyroConfig) -> Option<(f32, f32)> {
+    if cfg.mode == GyroAimMode::Off {
+        return None;
+    }
+    let imu = raw.imu?;
+    let active = match cfg.activation {
+        GyroActivation::Always => true,
+        GyroActivation::LeftTrigger => raw.lt >= 40,
+        GyroActivation::LeftBumper => raw.is_pressed(CanonicalButton::L1),
+    };
+    if !active {
+        return None;
+    }
+
+    let dz = cfg.deadzone.max(0) as f32;
+    let apply_dz = |v: i16| -> f32 {
+        let f = v as f32;
+        let mag = f.abs();
+        if mag <= dz {
+            0.0
+        } else {
+            f.signum() * (mag - dz)
+        }
+    };
+
+    let mut dx = apply_dz(imu.gyro_y);
+    let mut dy = apply_dz(imu.gyro_x);
+    if cfg.invert_x {
+        dx = -dx;
+    }
+    if cfg.invert_y {
+        dy = -dy;
+    }
+    if dx == 0.0 && dy == 0.0 {
+        None
+    } else {
+        Some((dx, dy))
     }
 }
 
@@ -308,5 +447,36 @@ mod tests {
         };
         assert_eq!(shape_trigger(10, &cfg), 0);
         assert_eq!(shape_trigger(50, &cfg), 255);
+    }
+
+    #[test]
+    fn gyro_right_stick_and_paddle_bindings_map_cleanly() {
+        let mut profile = MappingProfile::default();
+        profile.gyro.mode = GyroAimMode::RightStick;
+        profile.gyro.activation = GyroActivation::LeftTrigger;
+        profile.gyro.sensitivity = 1.5;
+
+        let mut raw = CanonicalState {
+            buttons: CanonicalButton::Paddle1.mask() | CanonicalButton::Paddle3.mask(),
+            lt: 0,
+            imu: Some(crate::input::ImuSample {
+                gyro_x: 400,
+                gyro_y: -500,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+
+        // Trigger not pulled yet: paddles map, gyro gated off
+        let gated = profile.apply(raw);
+        assert!(gated.is_pressed(CanonicalButton::South));
+        assert!(gated.is_pressed(CanonicalButton::L3));
+        assert_eq!((gated.rx, gated.ry), (0, 0));
+
+        // Pull LT -> gyro injects onto right stick
+        raw.lt = 120;
+        let aimed = profile.apply(raw);
+        assert!(aimed.rx < 0);
+        assert!(aimed.ry > 0);
     }
 }

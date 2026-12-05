@@ -108,6 +108,9 @@ pub enum ControlPacket {
         x: u16,
         y: u16,
     },
+    ExtraButtons {
+        paddles: u8,
+    },
 }
 
 pub fn ext_payload_len(kind: u8) -> Option<usize> {
@@ -116,6 +119,7 @@ pub fn ext_payload_len(kind: u8) -> Option<usize> {
         0x02 => Some(14),
         0x03 => Some(4),
         0x04 => Some(6),
+        0x05 => Some(2),
         _ => None,
     }
 }
@@ -249,6 +253,10 @@ pub fn encode_handshake(target_hint: u8, features: u16) -> [u8; 8] {
     [EXT_MAGIC[0], EXT_MAGIC[1], EXT_VERSION, 0x03, EXT_VERSION, target_hint, f[0], f[1]]
 }
 
+pub fn encode_extra_buttons(paddles: u8) -> [u8; 6] {
+    [EXT_MAGIC[0], EXT_MAGIC[1], EXT_VERSION, 0x05, paddles & 0x0F, 0]
+}
+
 pub fn encode_imu(
     gyro_x: i16,
     gyro_y: i16,
@@ -379,6 +387,17 @@ fn parse_control(buf: &[u8]) -> Result<ControlPacket, ParseError> {
                 tracking_id: buf[5] & 0x7F,
                 x: u16::from_le_bytes([buf[6], buf[7]]).min(1919),
                 y: u16::from_le_bytes([buf[8], buf[9]]).min(942),
+            })
+        }
+        0x05 => {
+            if buf.len() < 6 {
+                return Err(ParseError::InvalidLength {
+                    expected: 6,
+                    actual: buf.len(),
+                });
+            }
+            Ok(ControlPacket::ExtraButtons {
+                paddles: buf[4] & 0x0F,
             })
         }
         kind => Err(ParseError::UnknownExtKind(kind)),

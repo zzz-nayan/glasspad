@@ -6,9 +6,10 @@ use std::sync::{Arc, Mutex};
 use glasspad_core::backend::mock::MockBackend;
 use glasspad_core::backend::vigem::VigemBackend;
 use glasspad_core::{
-    create_backend, detect_lan_ipv4, parse_duration_str, BackendFactory, CanonicalState,
-    CoreEngine, FeedbackEvent, MappingProfile, NetConfig, NetHandle, SecurityMode,
-    SecuritySnapshot, TargetKind, TargetPolicy, TrustDuration, TrustStore,
+    create_backend, detect_lan_ipv4, parse_duration_str, BackendFactory, CanonicalButton,
+    CanonicalState, CoreEngine, FeedbackEvent, GyroActivation, GyroAimMode, MappingProfile,
+    NetConfig, NetHandle, SecurityMode, SecuritySnapshot, TargetKind, TargetPolicy,
+    TrustDuration, TrustStore,
 };
 use serde::{Deserialize, Serialize};
 
@@ -20,10 +21,43 @@ struct PersistedSettings {
     target_mode: String,
     preset: String,
     deadzone: f32,
+    #[serde(default = "default_gyro_mode")]
+    gyro_mode: String,
+    #[serde(default = "default_gyro_activation")]
+    gyro_activation: String,
+    #[serde(default = "default_gyro_sensitivity")]
+    gyro_sensitivity: f32,
+    #[serde(default)]
+    gyro_invert_x: bool,
+    #[serde(default)]
+    gyro_invert_y: bool,
+    #[serde(default = "default_paddle_bindings")]
+    paddle_bindings: [String; 4],
 }
 
 fn default_target_mode() -> String {
     "auto".to_string()
+}
+
+fn default_gyro_mode() -> String {
+    "off".to_string()
+}
+
+fn default_gyro_activation() -> String {
+    "always".to_string()
+}
+
+fn default_gyro_sensitivity() -> f32 {
+    1.0
+}
+
+fn default_paddle_bindings() -> [String; 4] {
+    [
+        "south".to_string(),
+        "east".to_string(),
+        "l3".to_string(),
+        "r3".to_string(),
+    ]
 }
 
 impl Default for PersistedSettings {
@@ -34,6 +68,12 @@ impl Default for PersistedSettings {
             target_mode: default_target_mode(),
             preset: "default".to_string(),
             deadzone: 0.08,
+            gyro_mode: default_gyro_mode(),
+            gyro_activation: default_gyro_activation(),
+            gyro_sensitivity: default_gyro_sensitivity(),
+            gyro_invert_x: false,
+            gyro_invert_y: false,
+            paddle_bindings: default_paddle_bindings(),
         }
     }
 }
@@ -67,6 +107,12 @@ fn save_settings(inner: &DesktopInner) {
         target_mode: inner.target_mode.clone(),
         preset: inner.preset.clone(),
         deadzone: inner.deadzone,
+        gyro_mode: inner.gyro_mode.clone(),
+        gyro_activation: inner.gyro_activation.clone(),
+        gyro_sensitivity: inner.gyro_sensitivity,
+        gyro_invert_x: inner.gyro_invert_x,
+        gyro_invert_y: inner.gyro_invert_y,
+        paddle_bindings: inner.paddle_bindings.clone(),
     };
     if let Ok(json) = serde_json::to_string_pretty(&payload) {
         let _ = fs::write(path, json);
@@ -83,6 +129,13 @@ pub struct StatusPayload {
     pub target_mode: String,
     pub preset: String,
     pub deadzone: f32,
+    pub gyro_mode: String,
+    pub gyro_activation: String,
+    pub gyro_sensitivity: f32,
+    pub gyro_invert_x: bool,
+    pub gyro_invert_y: bool,
+    pub paddle_bindings: [String; 4],
+    pub lightbar: Option<[u8; 3]>,
     pub connected: bool,
     pub client_addr: Option<String>,
     pub packet_rate_hz: u64,
@@ -105,6 +158,12 @@ struct DesktopInner {
     target_mode: String,
     preset: String,
     deadzone: f32,
+    gyro_mode: String,
+    gyro_activation: String,
+    gyro_sensitivity: f32,
+    gyro_invert_x: bool,
+    gyro_invert_y: bool,
+    paddle_bindings: [String; 4],
     vigem_ready: bool,
     dry_run: bool,
     adb_active: bool,
@@ -122,6 +181,24 @@ impl DesktopState {
         } else {
             "auto".to_string()
         };
+        let gyro_mode = if parse_gyro_mode(&saved.gyro_mode).is_ok() {
+            saved.gyro_mode.trim().to_ascii_lowercase()
+        } else {
+            default_gyro_mode()
+        };
+        let gyro_activation = if parse_gyro_activation(&saved.gyro_activation).is_ok() {
+            saved.gyro_activation.trim().to_ascii_lowercase()
+        } else {
+            default_gyro_activation()
+        };
+        let paddle_bindings = std::array::from_fn(|i| {
+            let candidate = &saved.paddle_bindings[i];
+            if parse_paddle_button(candidate).is_ok() {
+                candidate.trim().to_ascii_lowercase()
+            } else {
+                default_paddle_bindings()[i].clone()
+            }
+        });
         let state = Self {
             inner: Mutex::new(DesktopInner {
                 port: saved.port,
@@ -129,6 +206,12 @@ impl DesktopState {
                 target_mode,
                 preset: saved.preset,
                 deadzone: saved.deadzone.clamp(0.0, 0.50),
+                gyro_mode,
+                gyro_activation,
+                gyro_sensitivity: saved.gyro_sensitivity.clamp(0.2, 4.0),
+                gyro_invert_x: saved.gyro_invert_x,
+                gyro_invert_y: saved.gyro_invert_y,
+                paddle_bindings,
                 vigem_ready: false,
                 dry_run: false,
                 adb_active: false,
@@ -146,7 +229,7 @@ impl DesktopState {
             old.shutdown();
         }
 
-        let profile = build_profile(&guard.preset, guard.deadzone);
+        let profile = build_profile_from_inner(&guard);
         let (initial_target, policy) = resolve_target_mode(&guard.target_mode);
         let net_cfg = NetConfig::on_port(guard.port);
 
@@ -217,10 +300,7 @@ impl DesktopState {
         {
             let mut guard = self.inner.lock().map_err(|_| "state lock poisoned".to_string())?;
             guard.preset = preset.to_string();
-            let profile = build_profile(&guard.preset, guard.deadzone);
-            if let Some(engine) = guard.engine.as_ref() {
-                engine.set_profile(profile);
-            }
+            apply_profile_locked(&guard);
             save_settings(&guard);
         }
         Ok(self.status())
@@ -231,10 +311,44 @@ impl DesktopState {
         {
             let mut guard = self.inner.lock().map_err(|_| "state lock poisoned".to_string())?;
             guard.deadzone = clamped;
-            let profile = build_profile(&guard.preset, guard.deadzone);
-            if let Some(engine) = guard.engine.as_ref() {
-                engine.set_profile(profile);
-            }
+            apply_profile_locked(&guard);
+            save_settings(&guard);
+        }
+        Ok(self.status())
+    }
+
+    pub fn set_gyro_config(
+        &self,
+        mode: &str,
+        activation: &str,
+        sensitivity: f32,
+        invert_x: bool,
+        invert_y: bool,
+    ) -> Result<StatusPayload, String> {
+        let _ = parse_gyro_mode(mode)?;
+        let _ = parse_gyro_activation(activation)?;
+        {
+            let mut guard = self.inner.lock().map_err(|_| "state lock poisoned".to_string())?;
+            guard.gyro_mode = mode.trim().to_ascii_lowercase();
+            guard.gyro_activation = activation.trim().to_ascii_lowercase();
+            guard.gyro_sensitivity = sensitivity.clamp(0.2, 4.0);
+            guard.gyro_invert_x = invert_x;
+            guard.gyro_invert_y = invert_y;
+            apply_profile_locked(&guard);
+            save_settings(&guard);
+        }
+        Ok(self.status())
+    }
+
+    pub fn set_paddle_bindings(&self, bindings: [String; 4]) -> Result<StatusPayload, String> {
+        for key in &bindings {
+            let _ = parse_paddle_button(key)?;
+        }
+        let normalized = std::array::from_fn(|i| bindings[i].trim().to_ascii_lowercase());
+        {
+            let mut guard = self.inner.lock().map_err(|_| "state lock poisoned".to_string())?;
+            guard.paddle_bindings = normalized;
+            apply_profile_locked(&guard);
             save_settings(&guard);
         }
         Ok(self.status())
@@ -424,6 +538,13 @@ impl DesktopState {
                 target_mode: "auto".to_string(),
                 preset: "default".to_string(),
                 deadzone: 0.08,
+                gyro_mode: default_gyro_mode(),
+                gyro_activation: default_gyro_activation(),
+                gyro_sensitivity: default_gyro_sensitivity(),
+                gyro_invert_x: false,
+                gyro_invert_y: false,
+                paddle_bindings: default_paddle_bindings(),
+                lightbar: None,
                 connected: false,
                 client_addr: None,
                 packet_rate_hz: 0,
@@ -454,6 +575,13 @@ impl DesktopState {
                 target_mode: guard.target_mode.clone(),
                 preset: guard.preset.clone(),
                 deadzone: guard.deadzone,
+                gyro_mode: guard.gyro_mode.clone(),
+                gyro_activation: guard.gyro_activation.clone(),
+                gyro_sensitivity: guard.gyro_sensitivity,
+                gyro_invert_x: guard.gyro_invert_x,
+                gyro_invert_y: guard.gyro_invert_y,
+                paddle_bindings: guard.paddle_bindings.clone(),
+                lightbar: s.lightbar,
                 connected: s.connected,
                 client_addr: s.client.map(|c| format!("{:?} {}", c.transport, c.addr)),
                 packet_rate_hz: s.packet_rate_hz,
@@ -474,6 +602,13 @@ impl DesktopState {
                 target_mode: guard.target_mode.clone(),
                 preset: guard.preset.clone(),
                 deadzone: guard.deadzone,
+                gyro_mode: guard.gyro_mode.clone(),
+                gyro_activation: guard.gyro_activation.clone(),
+                gyro_sensitivity: guard.gyro_sensitivity,
+                gyro_invert_x: guard.gyro_invert_x,
+                gyro_invert_y: guard.gyro_invert_y,
+                paddle_bindings: guard.paddle_bindings.clone(),
+                lightbar: None,
                 connected: false,
                 client_addr: None,
                 packet_rate_hz: 0,
@@ -544,13 +679,74 @@ fn resolve_duration_choice(
     }
 }
 
-fn build_profile(name: &str, deadzone: f32) -> MappingProfile {
-    let mut profile = match name {
+fn apply_profile_locked(inner: &DesktopInner) {
+    let profile = build_profile_from_inner(inner);
+    if let Some(engine) = inner.engine.as_ref() {
+        engine.set_profile(profile);
+    }
+}
+
+fn parse_gyro_mode(raw: &str) -> Result<GyroAimMode, String> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "off" => Ok(GyroAimMode::Off),
+        "right_stick" | "stick" => Ok(GyroAimMode::RightStick),
+        "mouse" => Ok(GyroAimMode::Mouse),
+        other => Err(format!("unknown gyro mode `{other}`")),
+    }
+}
+
+fn parse_gyro_activation(raw: &str) -> Result<GyroActivation, String> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "always" => Ok(GyroActivation::Always),
+        "left_trigger" | "lt" => Ok(GyroActivation::LeftTrigger),
+        "left_bumper" | "lb" => Ok(GyroActivation::LeftBumper),
+        other => Err(format!("unknown gyro activation `{other}`")),
+    }
+}
+
+fn parse_paddle_button(raw: &str) -> Result<CanonicalButton, String> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "south" => Ok(CanonicalButton::South),
+        "east" => Ok(CanonicalButton::East),
+        "west" => Ok(CanonicalButton::West),
+        "north" => Ok(CanonicalButton::North),
+        "l1" | "lb" => Ok(CanonicalButton::L1),
+        "r1" | "rb" => Ok(CanonicalButton::R1),
+        "l3" => Ok(CanonicalButton::L3),
+        "r3" => Ok(CanonicalButton::R3),
+        "start" | "options" => Ok(CanonicalButton::Start),
+        "select" | "create" => Ok(CanonicalButton::Select),
+        "dpad_up" => Ok(CanonicalButton::DpadUp),
+        "dpad_down" => Ok(CanonicalButton::DpadDown),
+        "dpad_left" => Ok(CanonicalButton::DpadLeft),
+        "dpad_right" => Ok(CanonicalButton::DpadRight),
+        "guide" => Ok(CanonicalButton::Guide),
+        "capture" => Ok(CanonicalButton::Capture),
+        other => Err(format!("unknown paddle binding `{other}`")),
+    }
+}
+
+fn build_profile_from_inner(inner: &DesktopInner) -> MappingProfile {
+    let mut profile = match inner.preset.as_str() {
         "nintendo-swap" => MappingProfile::nintendo_swap(),
         "fps-tight" => MappingProfile::fps_tight(),
         _ => MappingProfile::default(),
     };
-    profile.left_stick.inner_deadzone = deadzone;
-    profile.right_stick.inner_deadzone = deadzone;
+    profile.left_stick.inner_deadzone = inner.deadzone;
+    profile.right_stick.inner_deadzone = inner.deadzone;
+    if let Ok(mode) = parse_gyro_mode(&inner.gyro_mode) {
+        profile.gyro.mode = mode;
+    }
+    if let Ok(act) = parse_gyro_activation(&inner.gyro_activation) {
+        profile.gyro.activation = act;
+    }
+    profile.gyro.sensitivity = inner.gyro_sensitivity.clamp(0.2, 4.0);
+    profile.gyro.invert_x = inner.gyro_invert_x;
+    profile.gyro.invert_y = inner.gyro_invert_y;
+    for (i, key) in inner.paddle_bindings.iter().enumerate() {
+        if let Ok(btn) = parse_paddle_button(key) {
+            profile.paddle_bindings[i] = btn;
+        }
+    }
     profile
 }

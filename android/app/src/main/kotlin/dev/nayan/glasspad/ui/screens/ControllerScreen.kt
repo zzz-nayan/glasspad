@@ -11,12 +11,17 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import dev.nayan.glasspad.model.ControllerLayoutSpec
 import dev.nayan.glasspad.model.GamepadState
 import dev.nayan.glasspad.model.StickArrangement
@@ -25,6 +30,7 @@ import dev.nayan.glasspad.ui.components.ActionCluster
 import dev.nayan.glasspad.ui.components.AnalogStick
 import dev.nayan.glasspad.ui.components.CenterMenuBar
 import dev.nayan.glasspad.ui.components.DPadCluster
+import dev.nayan.glasspad.ui.components.MultiTouchButton
 import dev.nayan.glasspad.ui.components.ShoulderTriggers
 import dev.nayan.glasspad.ui.components.TouchpadSurface
 import dev.nayan.glasspad.ui.theme.GlasspadColors
@@ -98,6 +104,15 @@ fun ControllerScreen(
                 LeftThumbArc(layout = layout, session = session)
                 RightThumbArc(layout = layout, session = session)
             }
+
+            if (session.paddlesEnabled) {
+                BackPaddleCluster(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = 10.dp),
+                    onPaddleChange = { idx, pressed -> session.setPaddle(idx, pressed) },
+                )
+            }
         }
 
         CenterMenuBar(layout = layout) { mask, pressed ->
@@ -170,5 +185,49 @@ private fun RightThumbArc(
                 session.updateState { it.withButton(mask, pressed) }
             }
         }
+    }
+}
+
+@Composable
+private fun BackPaddleCluster(
+    modifier: Modifier = Modifier,
+    onPaddleChange: (index: Int, pressed: Boolean) -> Unit,
+) {
+    Column(
+        modifier = modifier,
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            PaddleButton(label = "P1") { onPaddleChange(0, it) }
+            PaddleButton(label = "P3") { onPaddleChange(2, it) }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            PaddleButton(label = "P2") { onPaddleChange(1, it) }
+            PaddleButton(label = "P4") { onPaddleChange(3, it) }
+        }
+    }
+}
+
+@Composable
+private fun PaddleButton(
+    label: String,
+    onPressedChange: (Boolean) -> Unit,
+) {
+    val shape = RoundedCornerShape(10.dp)
+    MultiTouchButton(
+        shape = shape,
+        modifier = Modifier
+            .width(48.dp)
+            .height(32.dp),
+        onPressedChange = onPressedChange,
+    ) { pressed ->
+        Text(
+            text = label,
+            color = if (pressed) GlasspadColors.LeatherInk else GlasspadColors.TextPrimary,
+            fontFamily = FontFamily.Monospace,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.SemiBold,
+        )
     }
 }
