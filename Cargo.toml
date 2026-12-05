@@ -4,10 +4,11 @@ members = [
     "crates/glasspad-core",
     "crates/glasspad-cli",
     "crates/glasspad-desktop",
+    "crates/glasspad-installer",
 ]
 
 [workspace.package]
-version = "0.1.0"
+version = "1.0.0"
 edition = "2021"
 license = "MIT"
 authors = ["Nayan Keshri"]

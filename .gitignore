@@ -1,10 +1,15 @@
 target/
+dist/
 **/*.rs.bk
 *.pdb
+crates/glasspad-installer/payload/
 android/.gradle/
 android/build/
 android/app/build/
 android/local.properties
+android/keystore.properties
+**/*.jks
+**/*.keystore
 .idea/
 .vscode/
 *.iml

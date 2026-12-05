@@ -1,4 +1,4 @@
-# Glasspad
+# Glasspad `v1.0.0`
 
 Low-latency Android-to-Windows virtual controller suite powered by **Rust**, **ViGEmBus**, **Tauri**, and **Jetpack Compose**.
 
@@ -9,7 +9,7 @@ Turn an Android phone into a responsive **PlayStation (DualShock 4 / DualSense l
 ## Features
 
 - **Dual Controller Emulation (ViGEmBus)**
-  - **PlayStation mode**: DualShock 4 virtual controller with touchpad + click, segmented ring-quadrant D-Pad (with diagonal roll support), rumble forwarding, and live DS4 lightbar RGB capture.
+  - **PlayStation mode**: DualShock 4 virtual controller with touchpad + click, seamless segmented D-Pad (with diagonal roll support), rumble forwarding, and live DS4 lightbar RGB capture.
   - **Xbox mode**: Xbox 360 / XInput virtual controller with asymmetric layout and rumble feedback.
 - **Encrypted & Open Connection Modes**
   - **Free mode**: Instant LAN discovery and connection on your local network.
@@ -19,8 +19,9 @@ Turn an Android phone into a responsive **PlayStation (DualShock 4 / DualSense l
   - Optional **`P1`–`P4` Back Paddles** remappable to any gamepad button.
 - **Per-Layout Customization on Android**
   - Drag, scale (`70%`–`135%`), and adjust opacity (`10%`–`100%`) per control for each controller layout, with 6-level **Undo** and reset.
-- **Desktop App & CLI Monitor**
+- **Desktop App, Custom Installer & CLI Monitor**
   - **Desktop (`glasspad-desktop`)**: Modular live PS5 & Xbox SVG visualizer, Connections/Help menus, standalone skip-taskbar Settings window, and system tray support.
+  - **Custom Setup (`GlasspadSetup-v1.0.0-win64.exe`)**: Branded Glasspad installer supporting **Full Suite**, **Desktop Only**, or **CLI Only**, plus User `PATH`, shortcuts, Firewall port `5555`, ViGEmBus driver check, and Windows Installed Apps uninstaller.
   - **CLI (`glasspad`)**: Headless host runner, live real-time ASCII controller `monitor` mode (`--layout auto|ps|xbox`), `doctor` diagnostics, profile presets, and `rumble-test`.
 
 ---
@@ -30,51 +31,71 @@ Turn an Android phone into a responsive **PlayStation (DualShock 4 / DualSense l
 ```text
 glasspad/
 ├── crates/
-│   ├── glasspad-core/      # Protocol, crypto/pairing, mapping, ViGEmBus backend, engine
-│   ├── glasspad-cli/       # CLI runner, ADB helpers, live ASCII controller monitor
-│   └── glasspad-desktop/   # Tauri v2 desktop app (Rust backend + vanilla HTML/CSS/JS UI)
-├── android/                # Kotlin + Jetpack Compose Android controller client
-└── assets/                 # Shared controller icons & transparent PNG assets
+│   ├── glasspad-core/       # Protocol, crypto/pairing, mapping, ViGEmBus backend, engine
+│   ├── glasspad-cli/        # CLI runner, ADB helpers, live ASCII controller monitor
+│   ├── glasspad-desktop/    # Tauri v2 desktop app (Rust backend + vanilla HTML/CSS/JS UI)
+│   └── glasspad-installer/  # Custom GlasspadSetup UI installer + silent CLI/uninstaller
+├── android/                 # Kotlin + Jetpack Compose Android controller client
+├── scripts/                 # Release packager, CLI-only installer, and Android keystore helper
+└── assets/                  # Shared controller icons & transparent PNG assets
 ```
 
 ---
 
-## Prerequisites
+## Installation (End Users — No Rust Required)
 
-- **Windows 10 / 11** with the [ViGEmBus](https://github.com/nefarius/ViGEmBus/releases) virtual gamepad driver installed
+### Windows Full Suite / Desktop / CLI (`GlasspadSetup`)
+Run **`GlasspadSetup-v1.0.0-win64.exe`** and choose:
+- **Full Suite** (Desktop UI + `glasspad` CLI)
+- **Desktop Only** (GUI & Tray app)
+- **CLI Only** (`glasspad.exe` added to your User `PATH`)
+
+Silent CLI flags are also supported:
+```powershell
+.\GlasspadSetup-v1.0.0-win64.exe --cli-only
+.\GlasspadSetup-v1.0.0-win64.exe --full
+.\GlasspadSetup-v1.0.0-win64.exe --uninstall --quiet
+```
+
+### CLI Only via PowerShell
+```powershell
+.\scripts\install-cli.ps1
+```
+*(Pass `-FromLocalExe <path>` or `-FromSource` if installing from a local build instead of GitHub Releases.)*
+
+---
+
+## Building from Source
+
+### Prerequisites
+- **Windows 10 / 11** with the [ViGEmBus](https://github.com/nefarius/ViGEmBus/releases) driver
 - **Rust** toolchain (`cargo`, `rustc`)
-- **Android**: JDK 17 + Android SDK (via Android Studio or CLI) to build the APK
+- **Android**: JDK 17 + Android SDK (for APK builds)
 - **Optional**: Android Platform Tools (`adb`) for USB wired mode
 
----
-
-## Quick Start
-
-### 1. Desktop App (Windows)
+### Desktop & CLI
 ```powershell
+# Desktop App
 cargo run -p glasspad-desktop
-```
 
-### 2. CLI & Live ASCII Monitor
-```powershell
-# Start virtual controller host (auto-follows phone layout)
+# CLI host & live ASCII monitor
 cargo run -p glasspad-cli -- --mode auto
-
-# Real-time ASCII controller monitor
 cargo run -p glasspad-cli -- monitor --layout auto
-
-# Encrypted mode with terminal QR code
 cargo run -p glasspad-cli -- --encrypted
-
-# Check ViGEmBus & system readiness
 cargo run -p glasspad-cli -- doctor
+
+# Build release GlasspadSetup-v1.0.0-win64.exe & glasspad-cli-v1.0.0-win64.zip
+.\scripts\build-installer.ps1
 ```
 
-### 3. Android App
+### Android App
 ```powershell
+# Generate release keystore once (optional, for signed release APKs)
+.\scripts\generate-android-keystore.ps1
+
 cd android
 .\gradlew.bat assembleDebug
-.\gradlew.bat installDebug
+.\gradlew.bat assembleRelease
 ```
 
 For USB wired play without Wi-Fi latency:

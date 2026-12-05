@@ -1384,7 +1384,7 @@ dependencies = [
 
 [[package]]
 name = "glasspad-cli"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "clap",
  "ctrlc",
@@ -1394,7 +1394,7 @@ dependencies = [
 
 [[package]]
 name = "glasspad-core"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "aes-gcm",
  "getrandom 0.2.17",
@@ -1411,11 +1411,21 @@ dependencies = [
 
 [[package]]
 name = "glasspad-desktop"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "glasspad-core",
  "serde",
  "serde_json",
+ "tauri",
+ "tauri-build",
+]
+
+[[package]]
+name = "glasspad-installer"
+version = "1.0.0"
+dependencies = [
+ "glasspad-core",
+ "serde",
  "tauri",
  "tauri-build",
 ]
