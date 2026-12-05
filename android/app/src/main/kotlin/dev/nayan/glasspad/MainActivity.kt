@@ -24,12 +24,17 @@ class MainActivity : ComponentActivity() {
 
         WindowCompat.getInsetsController(window, window.decorView).apply {
             systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-            hide(WindowInsetsCompat.Type.systemBars())
+            isAppearanceLightStatusBars = false
+            isAppearanceLightNavigationBars = false
         }
 
         haptics = HapticsEngine(this)
         session = ControllerSession(this, SettingsStore(this)) { large, small ->
-            haptics.applyRumble(large, small)
+            if (session.hapticsEnabled) {
+                haptics.applyRumble(large, small)
+            } else {
+                haptics.applyRumble(0, 0)
+            }
         }
 
         setContent {

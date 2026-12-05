@@ -121,6 +121,62 @@ fun ScanVectorIcon(color: Color, size: Dp = 16.dp) {
 }
 
 @Composable
+fun QrCodeVectorIcon(color: Color, size: Dp = 18.dp) {
+    Canvas(modifier = Modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        val stroke = Stroke(width = w * 0.10f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        val finder = Size(w * 0.28f, h * 0.28f)
+        val r = CornerRadius(w * 0.05f, w * 0.05f)
+        drawRoundRect(color, Offset(w * 0.14f, h * 0.14f), finder, r, style = stroke)
+        drawRoundRect(color, Offset(w * 0.58f, h * 0.14f), finder, r, style = stroke)
+        drawRoundRect(color, Offset(w * 0.14f, h * 0.58f), finder, r, style = stroke)
+        drawRect(color, topLeft = Offset(w * 0.58f, h * 0.58f), size = Size(w * 0.12f, h * 0.12f))
+        drawRect(color, topLeft = Offset(w * 0.74f, h * 0.58f), size = Size(w * 0.12f, h * 0.12f))
+        drawRect(color, topLeft = Offset(w * 0.58f, h * 0.74f), size = Size(w * 0.12f, h * 0.12f))
+        drawRect(color, topLeft = Offset(w * 0.74f, h * 0.74f), size = Size(w * 0.12f, h * 0.12f))
+    }
+}
+
+@Composable
+fun SettingsVectorIcon(color: Color, size: Dp = 20.dp) {
+    Canvas(modifier = Modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        val stroke = Stroke(width = w * 0.095f, cap = StrokeCap.Round)
+        val cx = w / 2f
+        val cy = h / 2f
+        drawCircle(color, radius = w * 0.16f, center = Offset(cx, cy), style = stroke)
+        drawCircle(color, radius = w * 0.31f, center = Offset(cx, cy), style = stroke)
+        for (i in 0 until 6) {
+            val angle = i * (Math.PI / 3.0)
+            val cosA = kotlin.math.cos(angle).toFloat()
+            val sinA = kotlin.math.sin(angle).toFloat()
+            drawLine(
+                color = color,
+                start = Offset(cx + cosA * w * 0.31f, cy + sinA * h * 0.31f),
+                end = Offset(cx + cosA * w * 0.43f, cy + sinA * h * 0.43f),
+                strokeWidth = w * 0.10f,
+                cap = StrokeCap.Round,
+            )
+        }
+    }
+}
+
+@Composable
+fun TuneVectorIcon(color: Color, size: Dp = 15.dp) {
+    Canvas(modifier = Modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        val sw = w * 0.10f
+        drawLine(color, Offset(w * 0.14f, h * 0.30f), Offset(w * 0.86f, h * 0.30f), strokeWidth = sw, cap = StrokeCap.Round)
+        drawCircle(color, radius = w * 0.11f, center = Offset(w * 0.36f, h * 0.30f))
+        drawLine(color, Offset(w * 0.14f, h * 0.70f), Offset(w * 0.86f, h * 0.70f), strokeWidth = sw, cap = StrokeCap.Round)
+        drawCircle(color, radius = w * 0.11f, center = Offset(w * 0.66f, h * 0.70f))
+    }
+}
+
+@Composable
 fun DpadMiniPreviewIcon(color: Color, size: Dp = 36.dp) {
     Canvas(modifier = Modifier.size(size)) {
         val w = this.size.width

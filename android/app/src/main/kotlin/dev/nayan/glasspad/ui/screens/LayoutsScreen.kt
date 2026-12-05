@@ -26,13 +26,14 @@ import dev.nayan.glasspad.ui.theme.GlasspadColors
 fun LayoutsScreen(
     session: ControllerSession,
     onOpenLayout: (ControllerLayoutSpec) -> Unit,
+    onCustomizeLayout: (ControllerLayoutSpec) -> Unit,
 ) {
     Column(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 20.dp)
-            .padding(top = 18.dp, bottom = 96.dp),
+            .padding(top = 24.dp, bottom = 96.dp),
         verticalArrangement = Arrangement.spacedBy(18.dp),
     ) {
         Text(
@@ -65,6 +66,10 @@ fun LayoutsScreen(
                                 LayoutTileMenuItem("Open Layout") {
                                     session.selectLayout(layout)
                                     onOpenLayout(layout)
+                                },
+                                LayoutTileMenuItem("Customize") {
+                                    session.selectLayout(layout)
+                                    onCustomizeLayout(layout)
                                 },
                             ),
                             modifier = Modifier.weight(1f),

@@ -33,12 +33,15 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.nayan.glasspad.model.ControlTransform
 import dev.nayan.glasspad.model.ControllerLayoutSpec
+import dev.nayan.glasspad.model.CustomLayoutConfig
+import dev.nayan.glasspad.model.EditableControl
 import dev.nayan.glasspad.model.GamepadState
 import dev.nayan.glasspad.net.ControllerSession
-import dev.nayan.glasspad.storage.TriggerTension
 import dev.nayan.glasspad.ui.icons.ArrowVectorIcon
 import dev.nayan.glasspad.ui.icons.GamepadVectorIcon
+import dev.nayan.glasspad.ui.icons.TuneVectorIcon
 import dev.nayan.glasspad.ui.theme.GlasspadColors
 import dev.nayan.glasspad.ui.theme.beigeLeatherSurface
 import dev.nayan.glasspad.ui.theme.glassSurface
@@ -49,6 +52,13 @@ import kotlin.math.roundToInt
 fun ShoulderTriggers(
     layout: ControllerLayoutSpec,
     session: ControllerSession,
+    editMode: Boolean,
+    selectedControl: EditableControl?,
+    customConfig: CustomLayoutConfig,
+    onSelectControl: (EditableControl) -> Unit,
+    onDragStart: () -> Unit,
+    onTransformChange: (EditableControl, ControlTransform) -> Unit,
+    onToggleEditMode: () -> Unit,
     onButtonChange: (mask: Int, pressed: Boolean) -> Unit,
     onTriggerChange: (isLeft: Boolean, value: Int) -> Unit,
     onBackHome: () -> Unit,
@@ -63,45 +73,56 @@ fun ShoulderTriggers(
         verticalAlignment = Alignment.Top,
     ) {
         // Left shoulder + analog trigger
-        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                MultiTouchLabelButton(
-                    label = layout.leftBumperLabel,
-                    shape = pillShape,
-                    modifier = Modifier.width(68.dp).height(34.dp),
-                    onPressedChange = { onButtonChange(GamepadState.LB, it) },
-                )
-                AnalogTriggerControl(
-                    label = layout.leftTriggerLabel,
-                    tension = session.triggerTension,
-                    fillFromRight = false,
-                    modifier = Modifier.width(108.dp).height(34.dp),
-                ) { v ->
-                    ltVal = v
-                    onTriggerChange(true, v)
+        EditableControlSlot(
+            control = EditableControl.LEFT_SHOULDERS,
+            editMode = editMode,
+            selected = selectedControl == EditableControl.LEFT_SHOULDERS,
+            transform = customConfig.of(EditableControl.LEFT_SHOULDERS),
+            globalAlpha = session.buttonOpacity,
+            onSelect = { onSelectControl(EditableControl.LEFT_SHOULDERS) },
+            onDragStart = onDragStart,
+            onTransformChange = { onTransformChange(EditableControl.LEFT_SHOULDERS, it) },
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    MultiTouchLabelButton(
+                        label = layout.leftBumperLabel,
+                        shape = pillShape,
+                        modifier = Modifier.width(68.dp).height(34.dp),
+                        onPressedChange = { onButtonChange(GamepadState.LB, it) },
+                    )
+                    AnalogTriggerControl(
+                        label = layout.leftTriggerLabel,
+                        tensionEnabled = session.triggerTensionEnabled,
+                        fillFromRight = false,
+                        modifier = Modifier.width(108.dp).height(34.dp),
+                    ) { v ->
+                        ltVal = v
+                        onTriggerChange(true, v)
+                    }
                 }
-            }
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.padding(start = 4.dp),
-            ) {
-                Box(
-                    modifier = Modifier
-                        .width(24.dp)
-                        .height(3.dp)
-                        .clip(CircleShape)
-                        .background(if (ltVal > 0) GlasspadColors.SignalOrange else GlasspadColors.TextSubtle),
-                )
-                Text(
-                    text = ltVal.toString().padStart(3, '0'),
-                    color = GlasspadColors.TextMuted,
-                    fontFamily = FontFamily.Monospace,
-                    fontSize = 10.sp,
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.padding(start = 4.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .width(24.dp)
+                            .height(3.dp)
+                            .clip(CircleShape)
+                            .background(if (ltVal > 0) GlasspadColors.SignalOrange else GlasspadColors.TextSubtle),
+                    )
+                    Text(
+                        text = ltVal.toString().padStart(3, '0'),
+                        color = GlasspadColors.TextMuted,
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 10.sp,
+                    )
+                }
             }
         }
 
@@ -154,6 +175,19 @@ fun ShoulderTriggers(
                         .clip(CircleShape)
                         .background(if (session.isConnected) GlasspadColors.SignalOrange else GlasspadColors.TextSubtle),
                 )
+
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(22.dp)
+                        .clip(CircleShape)
+                        .clickable(onClick = onToggleEditMode),
+                ) {
+                    TuneVectorIcon(
+                        color = if (editMode) GlasspadColors.SignalOrange else GlasspadColors.TextMuted,
+                        size = 13.dp,
+                    )
+                }
             }
 
             Row(
@@ -172,74 +206,63 @@ fun ShoulderTriggers(
                         }
                         .padding(horizontal = 4.dp),
                 )
-                Text(
-                    text = "TRIG: ${session.triggerTension.label}",
-                    color = GlasspadColors.LeatherBase,
-                    fontFamily = FontFamily.Monospace,
-                    fontSize = 9.sp,
-                    modifier = Modifier
-                        .glassSurface(RoundedCornerShape(50))
-                        .clickable { session.cycleTriggerTension() }
-                        .padding(horizontal = 8.dp, vertical = 2.dp),
-                )
-                if (session.isGyroSupported) {
-                    Text(
-                        text = if (session.gyroEnabled) "GYRO: ON" else "GYRO: OFF",
-                        color = if (session.gyroEnabled) GlasspadColors.SignalOrange else GlasspadColors.TextMuted,
-                        fontFamily = FontFamily.Monospace,
-                        fontSize = 9.sp,
-                        modifier = Modifier
-                            .glassSurface(RoundedCornerShape(50))
-                            .clickable { session.toggleGyro() }
-                            .padding(horizontal = 8.dp, vertical = 2.dp),
-                    )
-                }
             }
         }
 
         // Right shoulder + analog trigger
-        Column(
-            horizontalAlignment = Alignment.End,
-            verticalArrangement = Arrangement.spacedBy(4.dp),
+        EditableControlSlot(
+            control = EditableControl.RIGHT_SHOULDERS,
+            editMode = editMode,
+            selected = selectedControl == EditableControl.RIGHT_SHOULDERS,
+            transform = customConfig.of(EditableControl.RIGHT_SHOULDERS),
+            globalAlpha = session.buttonOpacity,
+            onSelect = { onSelectControl(EditableControl.RIGHT_SHOULDERS) },
+            onDragStart = onDragStart,
+            onTransformChange = { onTransformChange(EditableControl.RIGHT_SHOULDERS, it) },
         ) {
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically,
+            Column(
+                horizontalAlignment = Alignment.End,
+                verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                AnalogTriggerControl(
-                    label = layout.rightTriggerLabel,
-                    tension = session.triggerTension,
-                    fillFromRight = true,
-                    modifier = Modifier.width(108.dp).height(34.dp),
-                ) { v ->
-                    rtVal = v
-                    onTriggerChange(false, v)
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    AnalogTriggerControl(
+                        label = layout.rightTriggerLabel,
+                        tensionEnabled = session.triggerTensionEnabled,
+                        fillFromRight = true,
+                        modifier = Modifier.width(108.dp).height(34.dp),
+                    ) { v ->
+                        rtVal = v
+                        onTriggerChange(false, v)
+                    }
+                    MultiTouchLabelButton(
+                        label = layout.rightBumperLabel,
+                        shape = pillShape,
+                        modifier = Modifier.width(68.dp).height(34.dp),
+                        onPressedChange = { onButtonChange(GamepadState.RB, it) },
+                    )
                 }
-                MultiTouchLabelButton(
-                    label = layout.rightBumperLabel,
-                    shape = pillShape,
-                    modifier = Modifier.width(68.dp).height(34.dp),
-                    onPressedChange = { onButtonChange(GamepadState.RB, it) },
-                )
-            }
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.padding(end = 4.dp),
-            ) {
-                Text(
-                    text = rtVal.toString().padStart(3, '0'),
-                    color = GlasspadColors.TextMuted,
-                    fontFamily = FontFamily.Monospace,
-                    fontSize = 10.sp,
-                )
-                Box(
-                    modifier = Modifier
-                        .width(24.dp)
-                        .height(3.dp)
-                        .clip(CircleShape)
-                        .background(if (rtVal > 0) GlasspadColors.SignalOrange else GlasspadColors.TextSubtle),
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.padding(end = 4.dp),
+                ) {
+                    Text(
+                        text = rtVal.toString().padStart(3, '0'),
+                        color = GlasspadColors.TextMuted,
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 10.sp,
+                    )
+                    Box(
+                        modifier = Modifier
+                            .width(24.dp)
+                            .height(3.dp)
+                            .clip(CircleShape)
+                            .background(if (rtVal > 0) GlasspadColors.SignalOrange else GlasspadColors.TextSubtle),
+                    )
+                }
             }
         }
     }
@@ -248,14 +271,14 @@ fun ShoulderTriggers(
 @Composable
 private fun AnalogTriggerControl(
     label: String,
-    tension: TriggerTension,
+    tensionEnabled: Boolean,
     fillFromRight: Boolean,
     modifier: Modifier = Modifier,
     onValueChange: (Int) -> Unit,
 ) {
     var value by remember { mutableIntStateOf(0) }
     val latestOnValueChange by rememberUpdatedState(onValueChange)
-    val latestTension by rememberUpdatedState(tension)
+    val latestTensionEnabled by rememberUpdatedState(tensionEnabled)
     val view = LocalView.current
     val shape = RoundedCornerShape(10.dp)
 
@@ -281,7 +304,8 @@ private fun AnalogTriggerControl(
                             posX / size.width.toFloat()
                         }
                         val ratio = rawRatio.coerceIn(0.05f, 1f)
-                        val shaped = ratio.pow(latestTension.exponent).coerceIn(0f, 1f)
+                        val exponent = if (latestTensionEnabled) 1.75f else 1.0f
+                        val shaped = ratio.pow(exponent).coerceIn(0f, 1f)
                         return (shaped * 255f).roundToInt().coerceIn(0, 255)
                     }
 

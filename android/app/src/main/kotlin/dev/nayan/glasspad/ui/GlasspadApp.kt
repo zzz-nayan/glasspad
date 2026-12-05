@@ -11,11 +11,16 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -25,7 +30,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import dev.nayan.glasspad.net.ControllerSession
 import dev.nayan.glasspad.ui.components.BottomNavPill
 import dev.nayan.glasspad.ui.components.MainTab
@@ -33,6 +42,8 @@ import dev.nayan.glasspad.ui.components.StartupSplash
 import dev.nayan.glasspad.ui.screens.ControllerScreen
 import dev.nayan.glasspad.ui.screens.HomeScreen
 import dev.nayan.glasspad.ui.screens.LayoutsScreen
+import dev.nayan.glasspad.ui.screens.SettingsScreen
+import dev.nayan.glasspad.ui.theme.GlasspadColors
 import dev.nayan.glasspad.ui.theme.dottedCharcoalBackground
 
 @Composable
@@ -40,13 +51,26 @@ fun GlasspadApp(session: ControllerSession) {
     var showSplash by remember { mutableStateOf(true) }
     var activeTab by remember { mutableStateOf(MainTab.HOME) }
     var inController by remember { mutableStateOf(false) }
+    var controllerEditMode by remember { mutableStateOf(false) }
     val activity = LocalContext.current as? Activity
+    val view = LocalView.current
 
-    DisposableEffect(inController, activity) {
+    DisposableEffect(inController, activity, view) {
         activity?.requestedOrientation = if (inController) {
             ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
         } else {
             ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+        }
+        activity?.window?.let { window ->
+            val controller = WindowCompat.getInsetsController(window, view)
+            controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            if (inController) {
+                controller.hide(WindowInsetsCompat.Type.systemBars())
+            } else {
+                controller.show(WindowInsetsCompat.Type.systemBars())
+                controller.isAppearanceLightStatusBars = false
+                controller.isAppearanceLightNavigationBars = false
+            }
         }
         onDispose {}
     }
@@ -71,12 +95,17 @@ fun GlasspadApp(session: ControllerSession) {
             ) { showController ->
                 if (showController) {
                     BackHandler {
+                        controllerEditMode = false
                         inController = false
                     }
                     ControllerScreen(
                         layout = session.selectedLayout,
                         session = session,
-                        onBackHome = { inController = false },
+                        startInEditMode = controllerEditMode,
+                        onBackHome = {
+                            controllerEditMode = false
+                            inController = false
+                        },
                     )
                 } else {
                     Box(
@@ -107,6 +136,7 @@ fun GlasspadApp(session: ControllerSession) {
                                         if (!session.isConnected) {
                                             session.connect()
                                         }
+                                        controllerEditMode = false
                                         inController = true
                                     },
                                     onOpenLayouts = { activeTab = MainTab.LAYOUTS },
@@ -117,11 +147,38 @@ fun GlasspadApp(session: ControllerSession) {
                                         if (!session.isConnected) {
                                             session.connect()
                                         }
+                                        controllerEditMode = false
+                                        inController = true
+                                    },
+                                    onCustomizeLayout = {
+                                        controllerEditMode = true
+                                        inController = true
+                                    },
+                                )
+                                MainTab.SETTINGS -> SettingsScreen(
+                                    session = session,
+                                    onCustomizeActiveLayout = {
+                                        controllerEditMode = true
                                         inController = true
                                     },
                                 )
                             }
                         }
+
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .fillMaxWidth()
+                                .height(92.dp)
+                                .background(
+                                    Brush.verticalGradient(
+                                        listOf(
+                                            Color.Transparent,
+                                            GlasspadColors.CharcoalDeep.copy(alpha = 0.88f),
+                                        ),
+                                    ),
+                                ),
+                        )
 
                         BottomNavPill(
                             activeTab = activeTab,

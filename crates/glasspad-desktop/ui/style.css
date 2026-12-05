@@ -252,14 +252,118 @@ html, body {
 
 .controller-svg {
   width: 100%;
-  max-width: 600px;
-  max-height: 360px;
+  max-width: 640px;
+  max-height: 390px;
+  filter: drop-shadow(0 16px 32px rgba(0, 0, 0, 0.35));
 }
 
-.controller-shell {
-  fill: rgba(255, 255, 255, 0.045);
-  stroke: rgba(255, 255, 255, 0.14);
+.ds-shell {
+  stroke: rgba(255, 255, 255, 0.16);
   stroke-width: 1.5;
+}
+
+.ds-cradle {
+  stroke: rgba(255, 255, 255, 0.12);
+  stroke-width: 1.2;
+}
+
+.ds-lightbar {
+  fill: none;
+  stroke: rgba(92, 168, 255, 0.85);
+  stroke-width: 3;
+  stroke-linecap: round;
+  filter: drop-shadow(0 0 6px rgba(92, 168, 255, 0.55));
+  transition: stroke 120ms ease;
+}
+
+.pad-well-subtle {
+  fill: rgba(0, 0, 0, 0.16);
+  stroke: rgba(255, 255, 255, 0.08);
+  stroke-width: 1;
+}
+
+.stick-skirt {
+  fill: rgba(255, 255, 255, 0.04);
+  stroke: rgba(255, 255, 255, 0.09);
+  stroke-width: 1;
+}
+
+.speaker-dots circle {
+  fill: rgba(255, 255, 255, 0.24);
+}
+
+.mute-strip {
+  fill: rgba(255, 255, 255, 0.14);
+  stroke: rgba(255, 255, 255, 0.22);
+  stroke-width: 0.8;
+}
+
+.micro-stroke {
+  fill: none;
+  stroke: rgba(255, 255, 255, 0.45);
+  stroke-width: 1.3;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.ps-glyph-stroke {
+  fill: none;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.ps-tri { stroke: #6ee7b7; }
+.ps-cir { stroke: #fb7185; }
+.ps-cross { stroke: #93c5fd; }
+.ps-sq { stroke: #f0abfc; }
+
+.pressed .ps-glyph-stroke {
+  stroke: var(--leather-ink);
+}
+
+.xbox-seam {
+  fill: none;
+  stroke: rgba(255, 255, 255, 0.07);
+  stroke-width: 1.2;
+  stroke-linecap: round;
+}
+
+.xbox-guide-ring {
+  fill: rgba(255, 255, 255, 0.09);
+  stroke: rgba(255, 255, 255, 0.28);
+}
+
+.xbox-x-mark {
+  fill: none;
+  stroke: #f3f0e9;
+  stroke-width: 2.2;
+  stroke-linecap: round;
+}
+.pressed .xbox-x-mark {
+  stroke: var(--leather-ink);
+}
+
+.xbox-dish-lines {
+  fill: none;
+  stroke: rgba(255, 255, 255, 0.08);
+  stroke-width: 1;
+}
+
+.xbox-dpad-center {
+  fill: rgba(32, 33, 36, 0.92);
+  stroke: rgba(255, 255, 255, 0.16);
+  stroke-width: 1;
+}
+
+.face-label.xb-y { fill: #f5c542; }
+.face-label.xb-b { fill: #f05a52; }
+.face-label.xb-a { fill: #52c961; }
+.face-label.xb-x { fill: #4da6ff; }
+.pressed .face-label.xb-y,
+.pressed .face-label.xb-b,
+.pressed .face-label.xb-a,
+.pressed .face-label.xb-x {
+  fill: var(--leather-ink);
 }
 
 .pad-shape {

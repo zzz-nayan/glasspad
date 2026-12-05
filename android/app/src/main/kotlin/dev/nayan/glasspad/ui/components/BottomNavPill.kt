@@ -23,6 +23,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.unit.dp
 import dev.nayan.glasspad.ui.icons.HomeVectorIcon
 import dev.nayan.glasspad.ui.icons.LayoutsVectorIcon
+import dev.nayan.glasspad.ui.icons.SettingsVectorIcon
 import dev.nayan.glasspad.ui.theme.GlasspadColors
 import dev.nayan.glasspad.ui.theme.beigeLeatherSurface
 import dev.nayan.glasspad.ui.theme.glassSurface
@@ -30,6 +31,7 @@ import dev.nayan.glasspad.ui.theme.glassSurface
 enum class MainTab {
     HOME,
     LAYOUTS,
+    SETTINGS,
 }
 
 @Composable
@@ -40,11 +42,11 @@ fun BottomNavPill(
 ) {
     val outerShape = RoundedCornerShape(50)
     val itemShape = RoundedCornerShape(50)
-    val itemWidth = 78.dp
+    val itemWidth = 66.dp
     val itemHeight = 42.dp
-    val gap = 8.dp
+    val gap = 6.dp
 
-    val targetOffset = if (activeTab == MainTab.HOME) 0.dp else itemWidth + gap
+    val targetOffset = (itemWidth + gap) * activeTab.ordinal
     val pillOffset by animateDpAsState(
         targetValue = targetOffset,
         animationSpec = spring(
@@ -64,10 +66,15 @@ fun BottomNavPill(
         animationSpec = tween(220),
         label = "layouts-icon-color",
     )
+    val settingsIconColor by animateColorAsState(
+        targetValue = if (activeTab == MainTab.SETTINGS) GlasspadColors.LeatherInk else GlasspadColors.TextMuted,
+        animationSpec = tween(220),
+        label = "settings-icon-color",
+    )
 
     Box(
         modifier = modifier
-            .glassSurface(shape = outerShape, fill = GlasspadColors.GlassFillStrong)
+            .glassSurface(shape = outerShape, fill = GlasspadColors.SurfaceDark.copy(alpha = 0.94f))
             .padding(6.dp),
     ) {
         // Sliding warm beige leather indicator behind the icons
@@ -80,35 +87,41 @@ fun BottomNavPill(
         )
 
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .width(itemWidth)
-                    .height(itemHeight)
-                    .clip(itemShape)
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                    ) { onSelectTab(MainTab.HOME) },
-            ) {
+            NavPillItem(itemWidth, itemHeight, itemShape, { onSelectTab(MainTab.HOME) }) {
                 HomeVectorIcon(color = homeIconColor, size = 20.dp)
             }
-
             Box(modifier = Modifier.width(gap))
-
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .width(itemWidth)
-                    .height(itemHeight)
-                    .clip(itemShape)
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                    ) { onSelectTab(MainTab.LAYOUTS) },
-            ) {
+            NavPillItem(itemWidth, itemHeight, itemShape, { onSelectTab(MainTab.LAYOUTS) }) {
                 LayoutsVectorIcon(color = layoutsIconColor, size = 20.dp)
             }
+            Box(modifier = Modifier.width(gap))
+            NavPillItem(itemWidth, itemHeight, itemShape, { onSelectTab(MainTab.SETTINGS) }) {
+                SettingsVectorIcon(color = settingsIconColor, size = 20.dp)
+            }
         }
+    }
+}
+
+@Composable
+private fun NavPillItem(
+    width: androidx.compose.ui.unit.Dp,
+    height: androidx.compose.ui.unit.Dp,
+    shape: RoundedCornerShape,
+    onClick: () -> Unit,
+    icon: @Composable () -> Unit,
+) {
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+            .width(width)
+            .height(height)
+            .clip(shape)
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onClick,
+            ),
+    ) {
+        icon()
     }
 }

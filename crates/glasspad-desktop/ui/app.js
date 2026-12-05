@@ -208,19 +208,29 @@ function showError(msg) {
   }
 }
 
-function setGroupPressed(id, active) {
-  const el = document.getElementById(id);
-  if (el) el.classList.toggle("pressed", active);
+const modelPs5 = document.getElementById("model-ps5");
+const modelXbox = document.getElementById("model-xbox");
+let activeModelEl = modelPs5;
+
+function setBtnPressed(btnKey, active) {
+  if (!activeModelEl) return;
+  activeModelEl.querySelectorAll(`[data-btn="${btnKey}"]`).forEach((el) => {
+    el.classList.toggle("pressed", active);
+  });
 }
 
-function updateStick(knobId, ringId, x, y, clicked) {
-  const knob = document.getElementById(knobId);
-  const ring = document.getElementById(ringId);
+function updateStick(stickKey, x, y, clicked) {
+  if (!activeModelEl) return;
+  const stickGroup = activeModelEl.querySelector(`[data-stick="${stickKey}"]`);
+  if (!stickGroup) return;
+  const maxR = Number(stickGroup.dataset.maxr || 17);
+  const knob = stickGroup.querySelector(".stick-knob");
+  const ring = stickGroup.querySelector(".stick-well");
   if (knob) {
     const nx = Math.max(-1, Math.min(1, x / 32767));
     const ny = Math.max(-1, Math.min(1, y / 32767));
-    knob.setAttribute("cx", String((nx * 18).toFixed(1)));
-    knob.setAttribute("cy", String((-ny * 18).toFixed(1)));
+    knob.setAttribute("cx", String((nx * maxR).toFixed(1)));
+    knob.setAttribute("cy", String((-ny * maxR).toFixed(1)));
     knob.classList.toggle("active", Math.hypot(nx, ny) > 0.05 || clicked);
   }
   if (ring) {
@@ -228,31 +238,32 @@ function updateStick(knobId, ringId, x, y, clicked) {
   }
 }
 
-function applyControllerModel(isDs4) {
-  const slotLs = document.getElementById("slot-ls");
-  const slotDpad = document.getElementById("slot-dpad");
-  const touchpadGroup = document.getElementById("svg-touchpad-group");
-
-  if (isDs4) {
-    slotDpad.setAttribute("transform", "translate(148, 148)");
-    slotLs.setAttribute("transform", "translate(222, 212)");
-    touchpadGroup.classList.remove("hidden");
-  } else {
-    slotLs.setAttribute("transform", "translate(148, 148)");
-    slotDpad.setAttribute("transform", "translate(222, 212)");
-    touchpadGroup.classList.add("hidden");
+function updateTrigger(trigKey, value, labelPrefix) {
+  if (!activeModelEl) return;
+  const group = activeModelEl.querySelector(`[data-trigger="${trigKey}"]`);
+  if (!group) return;
+  const maxW = Number(group.dataset.maxw || 84);
+  const baseX = Number(group.dataset.x || 0);
+  const isRtl = group.dataset.dir === "rtl";
+  const w = (value / 255) * maxW;
+  const fill = group.querySelector(".trigger-fill");
+  const txt = group.querySelector(".trigger-txt");
+  if (fill) {
+    if (isRtl) {
+      fill.setAttribute("x", (baseX - w).toFixed(1));
+    }
+    fill.setAttribute("width", w.toFixed(1));
   }
+  if (txt) {
+    txt.textContent = `${labelPrefix} ${value}`;
+  }
+  group.classList.toggle("pressed", value >= 245);
+}
 
-  document.getElementById("lbl-lb").textContent = isDs4 ? "L1" : "LB";
-  document.getElementById("lbl-rb").textContent = isDs4 ? "R1" : "RB";
-  document.getElementById("lbl-back").textContent = isDs4 ? "CREATE" : "VIEW";
-  document.getElementById("lbl-start").textContent = isDs4 ? "OPT" : "MENU";
-  document.getElementById("lbl-guide").textContent = isDs4 ? "PS" : "XB";
-  document.getElementById("lbl-capture").textContent = isDs4 ? "TOUCH" : "SHARE";
-  document.getElementById("lbl-north").textContent = isDs4 ? "△" : "Y";
-  document.getElementById("lbl-west").textContent = isDs4 ? "□" : "X";
-  document.getElementById("lbl-east").textContent = isDs4 ? "○" : "B";
-  document.getElementById("lbl-south").textContent = isDs4 ? "✕" : "A";
+function applyControllerModel(isDs4) {
+  modelPs5.classList.toggle("hidden", !isDs4);
+  modelXbox.classList.toggle("hidden", isDs4);
+  activeModelEl = isDs4 ? modelPs5 : modelXbox;
 
   const activePadImg = document.getElementById("active-pad-img");
   const activePadName = document.getElementById("active-pad-name");
@@ -535,52 +546,52 @@ function renderStatus(status) {
 
   const lt = gp.lt ?? 0;
   const rt = gp.rt ?? 0;
-  const ltW = (lt / 255) * 96;
-  const rtW = (rt / 255) * 96;
-  document.getElementById("lt-fill").setAttribute("width", ltW.toFixed(1));
-  document.getElementById("rt-fill").setAttribute("x", (558 - rtW).toFixed(1));
-  document.getElementById("rt-fill").setAttribute("width", rtW.toFixed(1));
-  document.getElementById("lbl-lt").textContent = `${isDs4 ? "L2" : "LT"} ${lt}`;
-  document.getElementById("lbl-rt").textContent = `${isDs4 ? "R2" : "RT"} ${rt}`;
-  setGroupPressed("svg-lt", lt >= 245);
-  setGroupPressed("svg-rt", rt >= 245);
+  updateTrigger("lt", lt, isDs4 ? "L2" : "LT");
+  updateTrigger("rt", rt, isDs4 ? "R2" : "RT");
 
-  updateStick("ls-knob", "ls-ring", gp.lx, gp.ly, (b & BTN.L3) !== 0);
-  updateStick("rs-knob", "rs-ring", gp.rx, gp.ry, (b & BTN.R3) !== 0);
+  updateStick("ls", gp.lx, gp.ly, (b & BTN.L3) !== 0);
+  updateStick("rs", gp.rx, gp.ry, (b & BTN.R3) !== 0);
 
-  setGroupPressed("svg-lb", (b & BTN.L1) !== 0);
-  setGroupPressed("svg-rb", (b & BTN.R1) !== 0);
-  setGroupPressed("svg-up", (b & BTN.DPAD_UP) !== 0);
-  setGroupPressed("svg-down", (b & BTN.DPAD_DOWN) !== 0);
-  setGroupPressed("svg-left", (b & BTN.DPAD_LEFT) !== 0);
-  setGroupPressed("svg-right", (b & BTN.DPAD_RIGHT) !== 0);
-  setGroupPressed("svg-back", (b & BTN.BACK) !== 0);
-  setGroupPressed("svg-guide", (b & BTN.GUIDE) !== 0);
-  setGroupPressed("svg-start", (b & BTN.START) !== 0);
-  setGroupPressed("svg-capture", (b & BTN.CAPTURE) !== 0);
-  setGroupPressed("svg-north", (b & BTN.NORTH) !== 0);
-  setGroupPressed("svg-west", (b & BTN.WEST) !== 0);
-  setGroupPressed("svg-east", (b & BTN.EAST) !== 0);
-  setGroupPressed("svg-south", (b & BTN.SOUTH) !== 0);
+  setBtnPressed("l1", (b & BTN.L1) !== 0);
+  setBtnPressed("r1", (b & BTN.R1) !== 0);
+  setBtnPressed("up", (b & BTN.DPAD_UP) !== 0);
+  setBtnPressed("down", (b & BTN.DPAD_DOWN) !== 0);
+  setBtnPressed("left", (b & BTN.DPAD_LEFT) !== 0);
+  setBtnPressed("right", (b & BTN.DPAD_RIGHT) !== 0);
+  setBtnPressed("back", (b & BTN.BACK) !== 0);
+  setBtnPressed("guide", (b & BTN.GUIDE) !== 0);
+  setBtnPressed("start", (b & BTN.START) !== 0);
+  setBtnPressed("capture", (b & BTN.CAPTURE) !== 0);
+  setBtnPressed("north", (b & BTN.NORTH) !== 0);
+  setBtnPressed("west", (b & BTN.WEST) !== 0);
+  setBtnPressed("east", (b & BTN.EAST) !== 0);
+  setBtnPressed("south", (b & BTN.SOUTH) !== 0);
 
-  const tp = gp.touchpad;
-  const touchpadRect = document.getElementById("svg-touchpad");
-  if (touchpadRect) {
-    if (isDs4 && Array.isArray(status.lightbar) && status.lightbar.length === 3) {
-      const [r, g, bVal] = status.lightbar;
-      touchpadRect.style.stroke = `rgb(${r}, ${g}, ${bVal})`;
-    } else {
-      touchpadRect.style.stroke = "";
+  if (isDs4) {
+    const tp = gp.touchpad;
+    const lightbars = modelPs5.querySelectorAll(".ds-lightbar");
+    const lightbarCss =
+      Array.isArray(status.lightbar) && status.lightbar.length === 3
+        ? `rgb(${status.lightbar[0]}, ${status.lightbar[1]}, ${status.lightbar[2]})`
+        : "";
+    lightbars.forEach((bar) => {
+      bar.style.stroke = lightbarCss;
+    });
+
+    const touchGroup = modelPs5.querySelector("[data-touch-group]");
+    const touchDot = modelPs5.querySelector("[data-touch-dot]");
+    if (touchGroup) {
+      touchGroup.classList.toggle("pressed", Boolean(tp?.clicked) || (b & BTN.CAPTURE) !== 0);
     }
-  }
-  const touchDot = document.getElementById("touch-dot");
-  setGroupPressed("svg-touchpad-group", Boolean(tp?.clicked) || (b & BTN.CAPTURE) !== 0);
-  if (tp && tp.active) {
-    touchDot.classList.remove("hidden");
-    touchDot.setAttribute("cx", String((242 + (tp.x / 1919) * 156).toFixed(1)));
-    touchDot.setAttribute("cy", String((84 + (tp.y / 942) * 68).toFixed(1)));
-  } else {
-    touchDot.classList.add("hidden");
+    if (touchDot) {
+      if (tp && tp.active) {
+        touchDot.classList.remove("hidden");
+        touchDot.setAttribute("cx", String((246 + (tp.x / 1919) * 188).toFixed(1)));
+        touchDot.setAttribute("cy", String((76 + (tp.y / 942) * 92).toFixed(1)));
+      } else {
+        touchDot.classList.add("hidden");
+      }
+    }
   }
 }
 

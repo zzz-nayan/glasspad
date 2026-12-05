@@ -3,6 +3,7 @@ package dev.nayan.glasspad.storage
 import android.content.Context
 import android.os.Build
 import dev.nayan.glasspad.model.ControllerLayouts
+import dev.nayan.glasspad.model.CustomLayoutConfig
 import dev.nayan.glasspad.net.TransportMode
 import java.util.UUID
 
@@ -31,10 +32,10 @@ class SettingsStore(context: Context) {
 
     fun loadLayoutId(): String = prefs.getString("layout_id", ControllerLayouts.Ps5.id) ?: ControllerLayouts.Ps5.id
 
-    fun loadTriggerTension(): TriggerTension {
-        val raw = prefs.getString("trigger_tension", TriggerTension.NORMAL.name)
-        return runCatching { TriggerTension.valueOf(raw ?: TriggerTension.NORMAL.name) }
-            .getOrDefault(TriggerTension.NORMAL)
+    fun loadTriggerTensionEnabled(): Boolean = prefs.getBoolean("trigger_tension_enabled", true)
+
+    fun saveTriggerTensionEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean("trigger_tension_enabled", enabled).apply()
     }
 
     fun loadGyroEnabled(): Boolean = prefs.getBoolean("gyro_enabled", false)
@@ -47,6 +48,29 @@ class SettingsStore(context: Context) {
 
     fun savePaddlesEnabled(enabled: Boolean) {
         prefs.edit().putBoolean("paddles_enabled", enabled).apply()
+    }
+
+    fun loadHapticsEnabled(): Boolean = prefs.getBoolean("haptics_enabled", true)
+
+    fun saveHapticsEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean("haptics_enabled", enabled).apply()
+    }
+
+    fun loadButtonOpacity(): Float = prefs.getFloat("button_opacity", 1.0f).coerceIn(0.10f, 1.0f)
+
+    fun saveButtonOpacity(opacity: Float) {
+        prefs.edit().putFloat("button_opacity", opacity.coerceIn(0.10f, 1.0f)).apply()
+    }
+
+    fun loadCustomLayout(layoutId: String): CustomLayoutConfig =
+        CustomLayoutConfig.fromJson(prefs.getString("custom_layout_$layoutId", null))
+
+    fun saveCustomLayout(layoutId: String, config: CustomLayoutConfig) {
+        prefs.edit().putString("custom_layout_$layoutId", config.toJson()).apply()
+    }
+
+    fun clearCustomLayout(layoutId: String) {
+        prefs.edit().remove("custom_layout_$layoutId").apply()
     }
 
     fun loadOrCreateDeviceId(): String {

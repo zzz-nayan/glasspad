@@ -7,11 +7,13 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import dev.nayan.glasspad.input.ImuEngine
+import dev.nayan.glasspad.model.ControlTransform
 import dev.nayan.glasspad.model.ControllerLayoutSpec
 import dev.nayan.glasspad.model.ControllerLayouts
+import dev.nayan.glasspad.model.CustomLayoutConfig
+import dev.nayan.glasspad.model.EditableControl
 import dev.nayan.glasspad.model.GamepadState
 import dev.nayan.glasspad.storage.SettingsStore
-import dev.nayan.glasspad.storage.TriggerTension
 
 class ControllerSession(
     context: Context,
@@ -26,16 +28,26 @@ class ControllerSession(
     var host by mutableStateOf(settings.loadHost())
     var port by mutableStateOf(settings.loadPort())
     var transportMode by mutableStateOf(settings.loadTransportMode())
-    var triggerTension by mutableStateOf(settings.loadTriggerTension())
+    var triggerTensionEnabled by mutableStateOf(settings.loadTriggerTensionEnabled())
         private set
     var gyroEnabled by mutableStateOf(settings.loadGyroEnabled())
         private set
     var paddlesEnabled by mutableStateOf(settings.loadPaddlesEnabled())
         private set
+    var hapticsEnabled by mutableStateOf(settings.loadHapticsEnabled())
+        private set
+    var buttonOpacity by mutableStateOf(settings.loadButtonOpacity())
+        private set
+    var customLayouts by mutableStateOf(
+        ControllerLayouts.All.associate { it.id to settings.loadCustomLayout(it.id) },
+    )
+        private set
     var selectedLayout by mutableStateOf(ControllerLayouts.byId(settings.loadLayoutId()))
         private set
     var connectedHostLabel by mutableStateOf<String?>(null)
     var connectionError by mutableStateOf<String?>(null)
+        private set
+    var isConnecting by mutableStateOf(false)
         private set
     var isConnected by mutableStateOf(false)
         private set
@@ -64,12 +76,14 @@ class ControllerSession(
                 awaitingApproval = false
                 pairingError = null
                 isEncryptedConnection = encrypted
+                isConnecting = false
                 isConnected = true
                 if (gyroEnabled) imuEngine.start()
             }
         },
         onPairingRequired = { reason ->
             mainHandler.post {
+                isConnecting = false
                 isConnected = false
                 isEncryptedConnection = false
                 awaitingApproval = false
@@ -79,6 +93,7 @@ class ControllerSession(
         },
         onAwaitingApproval = {
             mainHandler.post {
+                isConnecting = false
                 pairingRequired = true
                 awaitingApproval = true
                 pairingError = null
@@ -94,6 +109,7 @@ class ControllerSession(
         },
         onPairingError = { err ->
             mainHandler.post {
+                isConnecting = false
                 awaitingApproval = false
                 pairingRequired = true
                 pairingError = err
@@ -102,6 +118,7 @@ class ControllerSession(
         onDisconnected = { err ->
             mainHandler.post {
                 imuEngine.stop()
+                isConnecting = false
                 isConnected = false
                 isEncryptedConnection = false
                 if (err != null) {
@@ -165,10 +182,41 @@ class ControllerSession(
         }
     }
 
-    fun cycleTriggerTension() {
-        val next = triggerTension.next()
-        triggerTension = next
-        settings.saveTriggerTension(next)
+    fun toggleTriggerTension() {
+        val next = !triggerTensionEnabled
+        triggerTensionEnabled = next
+        settings.saveTriggerTensionEnabled(next)
+    }
+
+    fun toggleHaptics() {
+        val next = !hapticsEnabled
+        hapticsEnabled = next
+        settings.saveHapticsEnabled(next)
+    }
+
+    fun updateButtonOpacity(opacity: Float) {
+        val clamped = opacity.coerceIn(0.10f, 1.0f)
+        buttonOpacity = clamped
+        settings.saveButtonOpacity(clamped)
+    }
+
+    fun customLayoutFor(layoutId: String): CustomLayoutConfig =
+        customLayouts[layoutId] ?: CustomLayoutConfig()
+
+    fun updateControlTransform(layoutId: String, control: EditableControl, transform: ControlTransform) {
+        val current = customLayoutFor(layoutId)
+        val updated = current.withControl(control, transform)
+        replaceCustomLayout(layoutId, updated)
+    }
+
+    fun replaceCustomLayout(layoutId: String, config: CustomLayoutConfig) {
+        customLayouts = customLayouts.toMutableMap().apply { put(layoutId, config) }
+        settings.saveCustomLayout(layoutId, config)
+    }
+
+    fun resetCustomLayout(layoutId: String) {
+        customLayouts = customLayouts.toMutableMap().apply { put(layoutId, CustomLayoutConfig()) }
+        settings.clearCustomLayout(layoutId)
     }
 
     fun persistSettings() {
@@ -192,6 +240,7 @@ class ControllerSession(
         connectionError = null
         pairingError = null
         awaitingApproval = false
+        isConnecting = true
         persistSettings()
         val targetHost = if (transportMode == TransportMode.TCP_ADB) "127.0.0.1" else host.trim()
         val savedKey = settings.loadSessionKeyHex(hostStorageKey())
@@ -222,6 +271,7 @@ class ControllerSession(
         persistSettings()
         pairingError = null
         awaitingApproval = false
+        isConnecting = true
         val targetHost = if (transportMode == TransportMode.TCP_ADB) "127.0.0.1" else host.trim()
         transport.start(
             host = targetHost,
@@ -237,6 +287,7 @@ class ControllerSession(
 
     fun cancelPairing() {
         transport.stop()
+        isConnecting = false
         pairingRequired = false
         awaitingApproval = false
         pairingError = null
@@ -254,6 +305,7 @@ class ControllerSession(
             paddleMask = 0
         }
         transport.updateState(GamepadState())
+        isConnecting = false
         isConnected = false
         isEncryptedConnection = false
     }

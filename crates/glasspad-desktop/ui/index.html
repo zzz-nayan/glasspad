@@ -88,116 +88,323 @@
 
     <!-- Main Controller Canvas View -->
     <main id="controller-view" class="canvas-stage">
-      <svg id="controller-svg" class="controller-svg" viewBox="0 0 640 380" xmlns="http://www.w3.org/2000/svg">
-        <g id="svg-lt">
-          <rect x="82" y="18" width="96" height="20" rx="6" class="pad-shape" />
-          <rect id="lt-fill" x="82" y="18" width="0" height="20" rx="6" class="trigger-fill" />
-          <text id="lbl-lt" x="130" y="32" text-anchor="middle" class="pad-label">LT 0</text>
-        </g>
-        <g id="svg-lb">
-          <rect x="82" y="44" width="96" height="22" rx="7" class="pad-shape" />
-          <text id="lbl-lb" x="130" y="59" text-anchor="middle" class="pad-label">LB</text>
-        </g>
+      <svg id="controller-svg" class="controller-svg" viewBox="0 0 680 410" xmlns="http://www.w3.org/2000/svg">
+        <defs>
+          <linearGradient id="ps5-wing-grad" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stop-color="rgba(244, 241, 234, 0.14)" />
+            <stop offset="100%" stop-color="rgba(220, 215, 206, 0.055)" />
+          </linearGradient>
+          <linearGradient id="ps5-cradle-grad" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stop-color="rgba(16, 17, 20, 0.62)" />
+            <stop offset="100%" stop-color="rgba(10, 11, 13, 0.80)" />
+          </linearGradient>
+          <linearGradient id="ps5-pad-grad" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stop-color="rgba(244, 241, 234, 0.16)" />
+            <stop offset="100%" stop-color="rgba(218, 214, 206, 0.08)" />
+          </linearGradient>
+          <linearGradient id="xbox-shell-grad" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stop-color="rgba(255, 255, 255, 0.09)" />
+            <stop offset="55%" stop-color="rgba(255, 255, 255, 0.045)" />
+            <stop offset="100%" stop-color="rgba(0, 0, 0, 0.20)" />
+          </linearGradient>
+          <clipPath id="ps5-lt-clip">
+            <rect x="132" y="16" width="84" height="20" rx="8" />
+          </clipPath>
+          <clipPath id="ps5-rt-clip">
+            <rect x="464" y="16" width="84" height="20" rx="8" />
+          </clipPath>
+          <clipPath id="xbox-lt-clip">
+            <rect x="138" y="18" width="88" height="20" rx="8" />
+          </clipPath>
+          <clipPath id="xbox-rt-clip">
+            <rect x="454" y="18" width="88" height="20" rx="8" />
+          </clipPath>
+        </defs>
 
-        <g id="svg-rt">
-          <rect x="462" y="18" width="96" height="20" rx="6" class="pad-shape" />
-          <rect id="rt-fill" x="558" y="18" width="0" height="20" rx="6" class="trigger-fill" />
-          <text id="lbl-rt" x="510" y="32" text-anchor="middle" class="pad-label">RT 0</text>
-        </g>
-        <g id="svg-rb">
-          <rect x="462" y="44" width="96" height="22" rx="7" class="pad-shape" />
-          <text id="lbl-rb" x="510" y="59" text-anchor="middle" class="pad-label">RB</text>
-        </g>
-
-        <path
-          d="M 118 76
-             C 76 76, 48 110, 40 166
-             L 24 274
-             C 18 318, 48 344, 82 332
-             C 110 322, 128 286, 150 258
-             L 216 258
-             C 242 258, 256 268, 320 268
-             C 384 268, 398 258, 424 258
-             L 490 258
-             C 512 286, 530 322, 558 332
-             C 592 344, 622 318, 616 274
-             L 600 166
-             C 592 110, 564 76, 522 76
-             Z"
-          class="controller-shell"
-        />
-
-        <g id="svg-touchpad-group">
-          <rect id="svg-touchpad" x="242" y="84" width="156" height="68" rx="10" class="pad-shape" />
-          <text id="lbl-touchpad" x="320" y="142" text-anchor="middle" class="pad-sub">TOUCHPAD</text>
-          <circle id="touch-dot" cx="320" cy="116" r="7" class="touch-reticle hidden" />
-        </g>
-
-        <g id="svg-back">
-          <rect x="210" y="96" width="24" height="14" rx="7" class="pad-shape" />
-          <text id="lbl-back" x="222" y="122" text-anchor="middle" class="pad-sub">VIEW</text>
-        </g>
-        <g id="svg-start">
-          <rect x="406" y="96" width="24" height="14" rx="7" class="pad-shape" />
-          <text id="lbl-start" x="418" y="122" text-anchor="middle" class="pad-sub">MENU</text>
-        </g>
-        <g id="svg-guide">
-          <circle cx="320" cy="186" r="15" class="pad-shape" />
-          <text id="lbl-guide" x="320" y="190" text-anchor="middle" class="pad-sub">GP</text>
-        </g>
-        <g id="svg-capture">
-          <rect x="304" y="216" width="32" height="14" rx="7" class="pad-shape" />
-          <text id="lbl-capture" x="320" y="242" text-anchor="middle" class="pad-sub">SHARE</text>
-        </g>
-
-        <g id="slot-ls" transform="translate(148, 148)">
-          <circle id="ls-ring" cx="0" cy="0" r="36" class="stick-well" />
-          <circle id="ls-knob" cx="0" cy="0" r="17" class="stick-knob" />
-          <text x="0" y="49" text-anchor="middle" class="pad-sub">LS</text>
-        </g>
-
-        <g id="slot-dpad" transform="translate(222, 212)">
-          <circle cx="0" cy="0" r="34" class="stick-well" />
-          <g id="svg-up">
-            <rect x="-11" y="-30" width="22" height="18" rx="5" class="pad-shape" />
-            <path d="M0 -25 L5 -17 L-5 -17 Z" class="glyph-fill" />
+        <!-- ==================== MODULAR PS5 DUALSENSE ==================== -->
+        <g id="model-ps5">
+          <!-- Analog L2 / R2 Triggers -->
+          <g data-btn="lt" data-trigger="lt" data-dir="ltr" data-x="132" data-maxw="84">
+            <rect x="132" y="16" width="84" height="20" rx="8" class="pad-shape" />
+            <rect x="132" y="16" width="0" height="20" class="trigger-fill" clip-path="url(#ps5-lt-clip)" />
+            <text x="174" y="30" text-anchor="middle" class="pad-label trigger-txt">L2 0</text>
           </g>
-          <g id="svg-down">
-            <rect x="-11" y="12" width="22" height="18" rx="5" class="pad-shape" />
-            <path d="M0 25 L5 17 L-5 17 Z" class="glyph-fill" />
+          <g data-btn="rt" data-trigger="rt" data-dir="rtl" data-x="548" data-maxw="84">
+            <rect x="464" y="16" width="84" height="20" rx="8" class="pad-shape" />
+            <rect x="548" y="16" width="0" height="20" class="trigger-fill" clip-path="url(#ps5-rt-clip)" />
+            <text x="506" y="30" text-anchor="middle" class="pad-label trigger-txt">R2 0</text>
           </g>
-          <g id="svg-left">
-            <rect x="-30" y="-11" width="18" height="22" rx="5" class="pad-shape" />
-            <path d="M-25 0 L-17 -5 L-17 5 Z" class="glyph-fill" />
+
+          <!-- Tapered DualSense L1 / R1 Bumpers -->
+          <g data-btn="l1">
+            <path d="M 122 69 C 128 50, 148 44, 178 44 L 210 44 C 218 44, 222 52, 220 67 Z" class="pad-shape" />
+            <text x="172" y="60" text-anchor="middle" class="pad-label">L1</text>
           </g>
-          <g id="svg-right">
-            <rect x="12" y="-11" width="18" height="22" rx="5" class="pad-shape" />
-            <path d="M25 0 L17 -5 L17 5 Z" class="glyph-fill" />
+          <g data-btn="r1">
+            <path d="M 460 67 C 458 52, 462 44, 470 44 L 502 44 C 532 44, 552 50, 558 69 Z" class="pad-shape" />
+            <text x="508" y="60" text-anchor="middle" class="pad-label">R1</text>
+          </g>
+
+          <!-- Outer DualSense Ergonomic Shell -->
+          <path
+            d="M 162 68
+               C 192 68, 220 72, 232 72
+               L 448 72
+               C 460 72, 488 68, 518 68
+               C 554 68, 578 96, 592 150
+               L 614 274
+               C 622 320, 610 358, 580 364
+               C 558 368, 540 352, 524 318
+               C 506 280, 488 260, 456 260
+               L 224 260
+               C 192 260, 174 280, 156 318
+               C 140 352, 122 368, 100 364
+               C 70 358, 58 320, 66 274
+               L 88 150
+               C 102 96, 126 68, 162 68
+               Z"
+            fill="url(#ps5-wing-grad)"
+            class="ds-shell"
+          />
+
+          <!-- Signature DualSense Two-Tone Black Lower Cradle + Inner Grip Accent -->
+          <path
+            d="M 228 72
+               L 452 72
+               L 436 168
+               C 476 178, 502 214, 514 264
+               L 548 352
+               C 538 344, 530 330, 524 318
+               C 506 280, 488 260, 456 260
+               L 224 260
+               C 192 260, 174 280, 156 318
+               C 150 330, 142 344, 132 352
+               L 166 264
+               C 178 214, 204 178, 244 168
+               Z"
+            fill="url(#ps5-cradle-grad)"
+            class="ds-cradle"
+          />
+
+          <!-- Trapezoid Touchpad + Edge Lightbar Strips -->
+          <g data-btn="capture" data-touch-group>
+            <path
+              d="M 228 72
+                 L 452 72
+                 L 436 162
+                 Q 434 172 422 172
+                 L 258 172
+                 Q 246 172 244 162
+                 Z"
+              fill="url(#ps5-pad-grad)"
+              class="pad-shape ds-touchpad"
+            />
+            <!-- Glowing Lightbar Strips flanking touchpad -->
+            <path d="M 227 74 L 243 164" class="ds-lightbar" />
+            <path d="M 453 74 L 437 164" class="ds-lightbar" />
+            <circle cx="340" cy="122" r="7" class="touch-reticle hidden" data-touch-dot />
+          </g>
+
+          <!-- Create (Left) & Options (Right) Vertical Pills -->
+          <g data-btn="back">
+            <rect x="198" y="102" width="13" height="24" rx="6.5" transform="rotate(-10 204 114)" class="pad-shape" />
+            <line x1="201" y1="90" x2="198" y2="85" class="micro-stroke" />
+            <line x1="206" y1="89" x2="206" y2="83" class="micro-stroke" />
+            <line x1="211" y1="91" x2="214" y2="86" class="micro-stroke" />
+          </g>
+          <g data-btn="start">
+            <rect x="469" y="102" width="13" height="24" rx="6.5" transform="rotate(10 475 114)" class="pad-shape" />
+            <line x1="471" y1="84" x2="481" y2="84" class="micro-stroke" />
+            <line x1="471" y1="88" x2="481" y2="88" class="micro-stroke" />
+            <line x1="471" y1="92" x2="481" y2="92" class="micro-stroke" />
+          </g>
+
+          <!-- Center Speaker Grille + PS Guide Emblem + Mute Strip -->
+          <g class="speaker-dots">
+            <circle cx="328" cy="186" r="1.5" /><circle cx="334" cy="186" r="1.5" /><circle cx="340" cy="186" r="1.5" /><circle cx="346" cy="186" r="1.5" /><circle cx="352" cy="186" r="1.5" />
+            <circle cx="331" cy="192" r="1.5" /><circle cx="337" cy="192" r="1.5" /><circle cx="343" cy="192" r="1.5" /><circle cx="349" cy="192" r="1.5" />
+          </g>
+          <g data-btn="guide">
+            <circle cx="340" cy="214" r="13" class="pad-shape" />
+            <text x="340" y="218" text-anchor="middle" class="pad-sub">PS</text>
+          </g>
+          <rect x="331" y="236" width="18" height="4.5" rx="2.25" class="mute-strip" />
+
+          <!-- DualSense Segmented D-Pad (Upper-Left Wing) -->
+          <g transform="translate(158, 152)">
+            <circle cx="0" cy="0" r="42" class="pad-well-subtle" />
+            <g data-btn="up">
+              <path d="M -11 -38 Q 0 -41 11 -38 L 11 -16 L 0 -6 L -11 -16 Z" class="pad-shape" />
+              <path d="M 0 -29 L 4 -22 L -4 -22 Z" class="glyph-fill" />
+            </g>
+            <g data-btn="down">
+              <path d="M -11 16 L 0 6 L 11 16 L 11 38 Q 0 41 -11 38 Z" class="pad-shape" />
+              <path d="M 0 29 L 4 22 L -4 22 Z" class="glyph-fill" />
+            </g>
+            <g data-btn="left">
+              <path d="M -38 -11 L -16 -11 L -6 0 L -16 11 L -38 11 Q -41 0 -38 -11 Z" class="pad-shape" />
+              <path d="M -29 0 L -22 -4 L -22 4 Z" class="glyph-fill" />
+            </g>
+            <g data-btn="right">
+              <path d="M 16 -11 L 38 -11 Q 41 0 38 11 L 16 11 L 6 0 Z" class="pad-shape" />
+              <path d="M 29 0 L 22 -4 L 22 4 Z" class="glyph-fill" />
+            </g>
+          </g>
+
+          <!-- Symmetric Left Stick & Right Stick -->
+          <g transform="translate(260, 218)" data-stick="ls" data-maxr="17">
+            <circle cx="0" cy="0" r="38" class="stick-well" />
+            <circle cx="0" cy="0" r="24" class="stick-skirt" />
+            <circle cx="0" cy="0" r="18" class="stick-knob" />
+          </g>
+          <g transform="translate(420, 218)" data-stick="rs" data-maxr="17">
+            <circle cx="0" cy="0" r="38" class="stick-well" />
+            <circle cx="0" cy="0" r="24" class="stick-skirt" />
+            <circle cx="0" cy="0" r="18" class="stick-knob" />
+          </g>
+
+          <!-- PlayStation Face Buttons with Vector Glyphs -->
+          <g transform="translate(522, 152)">
+            <g data-btn="north" transform="translate(0, -32)">
+              <circle cx="0" cy="0" r="15.5" class="pad-shape" />
+              <polygon points="0,-7 6.5,5 -6.5,5" class="ps-glyph-stroke ps-tri" />
+            </g>
+            <g data-btn="south" transform="translate(0, 32)">
+              <circle cx="0" cy="0" r="15.5" class="pad-shape" />
+              <path d="M -5.5 -5.5 L 5.5 5.5 M 5.5 -5.5 L -5.5 5.5" class="ps-glyph-stroke ps-cross" />
+            </g>
+            <g data-btn="west" transform="translate(-32, 0)">
+              <circle cx="0" cy="0" r="15.5" class="pad-shape" />
+              <rect x="-5.5" y="-5.5" width="11" height="11" rx="1" class="ps-glyph-stroke ps-sq" />
+            </g>
+            <g data-btn="east" transform="translate(32, 0)">
+              <circle cx="0" cy="0" r="15.5" class="pad-shape" />
+              <circle cx="0" cy="0" r="6" class="ps-glyph-stroke ps-cir" />
+            </g>
           </g>
         </g>
 
-        <g id="slot-rs" transform="translate(418, 212)">
-          <circle id="rs-ring" cx="0" cy="0" r="36" class="stick-well" />
-          <circle id="rs-knob" cx="0" cy="0" r="17" class="stick-knob" />
-          <text x="0" y="49" text-anchor="middle" class="pad-sub">RS</text>
-        </g>
+        <!-- ==================== MODULAR XBOX SERIES X|S ==================== -->
+        <g id="model-xbox" class="hidden">
+          <!-- Analog LT / RT Triggers -->
+          <g data-btn="lt" data-trigger="lt" data-dir="ltr" data-x="138" data-maxw="88">
+            <rect x="138" y="18" width="88" height="20" rx="8" class="pad-shape" />
+            <rect x="138" y="18" width="0" height="20" class="trigger-fill" clip-path="url(#xbox-lt-clip)" />
+            <text x="182" y="32" text-anchor="middle" class="pad-label trigger-txt">LT 0</text>
+          </g>
+          <g data-btn="rt" data-trigger="rt" data-dir="rtl" data-x="542" data-maxw="88">
+            <rect x="454" y="18" width="88" height="20" rx="8" class="pad-shape" />
+            <rect x="542" y="18" width="0" height="20" class="trigger-fill" clip-path="url(#xbox-rt-clip)" />
+            <text x="498" y="32" text-anchor="middle" class="pad-label trigger-txt">RT 0</text>
+          </g>
 
-        <g id="slot-face" transform="translate(496, 148)">
-          <g id="svg-north" transform="translate(0, -32)">
-            <circle cx="0" cy="0" r="16" class="pad-shape" />
-            <text id="lbl-north" x="0" y="5" text-anchor="middle" class="face-label">Y</text>
+          <!-- Wrap-Around Xbox LB / RB Bumpers -->
+          <g data-btn="l1">
+            <path d="M 120 74 C 130 50, 158 44, 200 44 L 246 46 C 254 46, 256 54, 252 64 Z" class="pad-shape" />
+            <text x="188" y="60" text-anchor="middle" class="pad-label">LB</text>
           </g>
-          <g id="svg-south" transform="translate(0, 32)">
-            <circle cx="0" cy="0" r="16" class="pad-shape" />
-            <text id="lbl-south" x="0" y="5" text-anchor="middle" class="face-label">A</text>
+          <g data-btn="r1">
+            <path d="M 428 64 C 424 54, 426 46, 434 46 L 480 44 C 522 44, 550 50, 560 74 Z" class="pad-shape" />
+            <text x="492" y="60" text-anchor="middle" class="pad-label">RB</text>
           </g>
-          <g id="svg-west" transform="translate(-32, 0)">
-            <circle cx="0" cy="0" r="16" class="pad-shape" />
-            <text id="lbl-west" x="0" y="5" text-anchor="middle" class="face-label">X</text>
+
+          <!-- Xbox Series Unibody Contour (Compact Arch + Wide Palm Flare) -->
+          <path
+            d="M 148 68
+               C 202 64, 258 64, 340 64
+               C 422 64, 478 64, 532 68
+               C 574 72, 602 118, 616 198
+               C 628 264, 622 330, 586 358
+               C 562 374, 536 350, 502 298
+               C 482 270, 464 260, 434 260
+               L 246 260
+               C 216 260, 198 270, 178 298
+               C 144 350, 118 374, 94 358
+               C 58 330, 52 264, 64 198
+               C 78 118, 106 72, 148 68
+               Z"
+            fill="url(#xbox-shell-grad)"
+            class="ds-shell"
+          />
+
+          <!-- Subtle Inner Side Seam Contours (Xbox Series grip seams) -->
+          <path d="M 136 88 C 102 154, 88 260, 106 358" class="xbox-seam" />
+          <path d="M 544 88 C 578 154, 592 260, 574 358" class="xbox-seam" />
+
+          <!-- Glowing Top-Center Xbox Guide Button -->
+          <g data-btn="guide">
+            <circle cx="340" cy="108" r="19" class="pad-shape xbox-guide-ring" />
+            <path d="M 330 98 Q 340 107 350 118 M 350 98 Q 340 107 330 118" class="xbox-x-mark" />
           </g>
-          <g id="svg-east" transform="translate(32, 0)">
-            <circle cx="0" cy="0" r="16" class="pad-shape" />
-            <text id="lbl-east" x="0" y="5" text-anchor="middle" class="face-label">B</text>
+
+          <!-- View, Share Capsule, Menu Cluster -->
+          <g data-btn="back">
+            <circle cx="278" cy="148" r="11.5" class="pad-shape" />
+            <rect x="273" y="144" width="6" height="6" rx="1" class="micro-stroke" />
+            <rect x="276" y="147" width="6" height="6" rx="1" class="micro-stroke" />
+          </g>
+          <g data-btn="capture">
+            <rect x="325" y="166" width="30" height="14" rx="7" class="pad-shape" />
+            <path d="M 335 174 L 340 170 L 345 174" class="micro-stroke" />
+          </g>
+          <g data-btn="start">
+            <circle cx="402" cy="148" r="11.5" class="pad-shape" />
+            <line x1="397" y1="144.5" x2="407" y2="144.5" class="micro-stroke" />
+            <line x1="397" y1="148" x2="407" y2="148" class="micro-stroke" />
+            <line x1="397" y1="151.5" x2="407" y2="151.5" class="micro-stroke" />
+          </g>
+
+          <!-- Upper-Left Asymmetric Left Stick -->
+          <g transform="translate(174, 146)" data-stick="ls" data-maxr="16">
+            <circle cx="0" cy="0" r="36" class="stick-well" />
+            <circle cx="0" cy="0" r="23" class="stick-skirt" />
+            <circle cx="0" cy="0" r="17" class="stick-knob" />
+          </g>
+
+          <!-- Lower-Left Concave Faceted Series D-Pad Dish -->
+          <g transform="translate(248, 210)">
+            <circle cx="0" cy="0" r="34" class="stick-well" />
+            <path d="M -22 -22 L 22 22 M 22 -22 L -22 22" class="xbox-dish-lines" />
+            <g data-btn="up">
+              <path d="M -8 -29 Q 0 -31 8 -29 L 8 -10 L -8 -10 Z" class="pad-shape" />
+            </g>
+            <g data-btn="down">
+              <path d="M -8 10 L 8 10 L 8 29 Q 0 31 -8 29 Z" class="pad-shape" />
+            </g>
+            <g data-btn="left">
+              <path d="M -29 -8 L -10 -8 L -10 8 L -29 8 Q -31 0 -29 -8 Z" class="pad-shape" />
+            </g>
+            <g data-btn="right">
+              <path d="M 10 -8 L 29 -8 Q 31 0 29 8 L 10 8 Z" class="pad-shape" />
+            </g>
+            <circle cx="0" cy="0" r="8.5" class="xbox-dpad-center" />
+          </g>
+
+          <!-- Lower-Inner Right Stick -->
+          <g transform="translate(432, 210)" data-stick="rs" data-maxr="16">
+            <circle cx="0" cy="0" r="36" class="stick-well" />
+            <circle cx="0" cy="0" r="23" class="stick-skirt" />
+            <circle cx="0" cy="0" r="17" class="stick-knob" />
+          </g>
+
+          <!-- Xbox Colored ABXY Face Cluster -->
+          <g transform="translate(508, 150)">
+            <g data-btn="north" transform="translate(0, -32)">
+              <circle cx="0" cy="0" r="15.5" class="pad-shape" />
+              <text x="0" y="4.5" text-anchor="middle" class="face-label xb-y">Y</text>
+            </g>
+            <g data-btn="south" transform="translate(0, 32)">
+              <circle cx="0" cy="0" r="15.5" class="pad-shape" />
+              <text x="0" y="4.5" text-anchor="middle" class="face-label xb-a">A</text>
+            </g>
+            <g data-btn="west" transform="translate(-32, 0)">
+              <circle cx="0" cy="0" r="15.5" class="pad-shape" />
+              <text x="0" y="4.5" text-anchor="middle" class="face-label xb-x">X</text>
+            </g>
+            <g data-btn="east" transform="translate(32, 0)">
+              <circle cx="0" cy="0" r="15.5" class="pad-shape" />
+              <text x="0" y="4.5" text-anchor="middle" class="face-label xb-b">B</text>
+            </g>
           </g>
         </g>
       </svg>

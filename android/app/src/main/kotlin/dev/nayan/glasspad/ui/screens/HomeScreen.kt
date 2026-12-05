@@ -1,6 +1,8 @@
 package dev.nayan.glasspad.ui.screens
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -20,6 +22,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -30,21 +33,26 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import dev.nayan.glasspad.net.ControllerSession
 import dev.nayan.glasspad.net.DiscoveredHost
 import dev.nayan.glasspad.net.LanDiscovery
 import dev.nayan.glasspad.net.TransportMode
 import dev.nayan.glasspad.ui.components.QrScannerDialog
 import dev.nayan.glasspad.ui.icons.ArrowVectorIcon
-import dev.nayan.glasspad.ui.icons.DpadMiniPreviewIcon
+import dev.nayan.glasspad.ui.icons.QrCodeVectorIcon
 import dev.nayan.glasspad.ui.icons.ScanVectorIcon
 import dev.nayan.glasspad.ui.theme.GlasspadColors
 import dev.nayan.glasspad.ui.theme.beigeLeatherSurface
@@ -90,7 +98,7 @@ fun HomeScreen(
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 20.dp)
-            .padding(top = 18.dp, bottom = 96.dp),
+            .padding(top = 24.dp, bottom = 96.dp),
         verticalArrangement = Arrangement.spacedBy(20.dp),
     ) {
         // Header bar
@@ -306,20 +314,14 @@ fun HomeScreen(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Row(
+                            Box(
                                 modifier = Modifier
-                                    .glassSurface(pillShape)
-                                    .clickable { showQrScanner = true }
-                                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
+                                    .size(38.dp)
+                                    .glassSurface(CircleShape)
+                                    .clickable { showQrScanner = true },
+                                contentAlignment = Alignment.Center,
                             ) {
-                                Text(
-                                    text = "SCAN QR",
-                                    color = GlasspadColors.SignalOrange,
-                                    fontFamily = FontFamily.Monospace,
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                )
+                                QrCodeVectorIcon(color = GlasspadColors.SignalOrange, size = 18.dp)
                             }
                             Row(
                                 modifier = Modifier
@@ -328,14 +330,14 @@ fun HomeScreen(
                                         pairCodeInput = ""
                                         showManualPairDialog = true
                                     }
-                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                    .padding(horizontal = 14.dp, vertical = 9.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Text(
                                     text = "PAIR CODE",
                                     color = GlasspadColors.TextMuted,
                                     fontFamily = FontFamily.Monospace,
-                                    fontSize = 10.sp,
+                                    fontSize = 11.sp,
                                     fontWeight = FontWeight.SemiBold,
                                 )
                             }
@@ -354,26 +356,34 @@ fun HomeScreen(
                                 },
                             )
                             .clickable {
-                                if (session.isConnected) session.disconnect() else session.connect()
+                                if (session.isConnected || session.isConnecting) {
+                                    session.disconnect()
+                                } else {
+                                    session.connect()
+                                }
                             }
-                            .padding(horizontal = 18.dp, vertical = 10.dp),
+                            .padding(horizontal = 24.dp, vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(8.dp)
-                                .clip(CircleShape)
-                                .background(
-                                    if (session.isConnected) GlasspadColors.SignalOrange else GlasspadColors.LeatherInk,
-                                ),
-                        )
+                        if (session.isConnecting && !session.isConnected) {
+                            CircularProgressIndicator(
+                                color = GlasspadColors.LeatherInk,
+                                strokeWidth = 2.dp,
+                                modifier = Modifier.size(14.dp),
+                            )
+                        }
                         Text(
-                            text = if (session.isConnected) "[ DISCONNECT ]" else "[ CONNECT ]",
+                            text = when {
+                                session.isConnected -> "DISCONNECT"
+                                session.isConnecting -> "CONNECTING"
+                                else -> "CONNECT"
+                            },
                             color = if (session.isConnected) GlasspadColors.TextPrimary else GlasspadColors.LeatherInk,
                             fontFamily = FontFamily.Monospace,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 0.6.sp,
                         )
                     }
                 }
@@ -407,127 +417,56 @@ fun HomeScreen(
                     .padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
-                Text(
-                    text = "ACTIVE PRESET: ${session.selectedLayout.presetTag}",
-                    color = GlasspadColors.TextPrimary,
-                    fontFamily = FontFamily.Monospace,
-                    fontSize = 13.sp,
-                    letterSpacing = 0.5.sp,
-                )
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = "TRIGGER TENSION",
-                        color = GlasspadColors.TextMuted,
-                        fontFamily = FontFamily.Monospace,
-                        fontSize = 11.sp,
-                    )
-                    Text(
-                        text = session.triggerTension.label,
-                        color = GlasspadColors.TextPrimary,
-                        fontFamily = FontFamily.Monospace,
-                        fontSize = 11.sp,
-                        modifier = Modifier
-                            .glassSurface(pillShape, fill = GlasspadColors.GlassFillStrong)
-                            .clickable { session.cycleTriggerTension() }
-                            .padding(horizontal = 12.dp, vertical = 5.dp),
-                    )
-                }
-
-                if (session.isGyroSupported) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = "GYRO / MOTION (IMU)",
-                            color = GlasspadColors.TextMuted,
-                            fontFamily = FontFamily.Monospace,
-                            fontSize = 11.sp,
-                        )
-                        Text(
-                            text = if (session.gyroEnabled) "ON" else "OFF",
-                            color = if (session.gyroEnabled) GlasspadColors.LeatherInk else GlasspadColors.TextPrimary,
-                            fontFamily = FontFamily.Monospace,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier
-                                .then(
-                                    if (session.gyroEnabled) {
-                                        Modifier.beigeLeatherSurface(pillShape)
-                                    } else {
-                                        Modifier.glassSurface(pillShape, fill = GlasspadColors.GlassFillStrong)
-                                    },
-                                )
-                                .clickable { session.toggleGyro() }
-                                .padding(horizontal = 12.dp, vertical = 5.dp),
-                        )
-                    }
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = "BACK PADDLES (P1-P4)",
-                        color = GlasspadColors.TextMuted,
-                        fontFamily = FontFamily.Monospace,
-                        fontSize = 11.sp,
-                    )
-                    Text(
-                        text = if (session.paddlesEnabled) "ON" else "OFF",
-                        color = if (session.paddlesEnabled) GlasspadColors.LeatherInk else GlasspadColors.TextPrimary,
-                        fontFamily = FontFamily.Monospace,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier
-                            .then(
-                                if (session.paddlesEnabled) {
-                                    Modifier.beigeLeatherSurface(pillShape)
-                                } else {
-                                    Modifier.glassSurface(pillShape, fill = GlasspadColors.GlassFillStrong)
-                                },
-                            )
-                            .clickable { session.togglePaddles() }
-                            .padding(horizontal = 12.dp, vertical = 5.dp),
-                    )
-                }
-
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
-                    DpadMiniPreviewIcon(color = GlasspadColors.TextMuted, size = 38.dp)
-
-                    Row(
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(48.dp)
-                            .beigeLeatherSurface(RoundedCornerShape(12.dp), insetStitch = true)
-                            .clickable(onClick = onLaunchController)
-                            .padding(horizontal = 14.dp),
-                        horizontalArrangement = Arrangement.Center,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
+                    Image(
+                        painter = painterResource(id = session.selectedLayout.imageRes),
+                        contentDescription = session.selectedLayout.title,
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier.size(width = 76.dp, height = 52.dp),
+                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                         Text(
-                            text = "LAUNCH CONTROLLER PAD",
-                            color = GlasspadColors.LeatherInk,
+                            text = "ACTIVE CONTROLLER",
+                            color = GlasspadColors.TextMuted,
                             fontFamily = FontFamily.Monospace,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold,
-                            letterSpacing = 0.4.sp,
+                            fontSize = 10.sp,
+                            letterSpacing = 0.8.sp,
                         )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        ArrowVectorIcon(color = GlasspadColors.LeatherInk, size = 15.dp)
+                        Text(
+                            text = session.selectedLayout.title,
+                            color = GlasspadColors.TextPrimary,
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            letterSpacing = 0.5.sp,
+                        )
                     }
+                }
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .beigeLeatherSurface(pillShape, insetStitch = true)
+                        .clickable(onClick = onLaunchController)
+                        .padding(horizontal = 16.dp),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "LAUNCH CONTROLLER PAD",
+                        color = GlasspadColors.LeatherInk,
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 0.4.sp,
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    ArrowVectorIcon(color = GlasspadColors.LeatherInk, size = 15.dp)
                 }
             }
         }
@@ -539,18 +478,31 @@ fun HomeScreen(
                 showManualPairDialog = false
                 session.cancelPairing()
             },
+            properties = DialogProperties(usePlatformDefaultWidth = false),
         ) {
-            Column(
+            Box(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .glassSurface(RoundedCornerShape(18.dp), fill = GlasspadColors.CharcoalDeep)
-                    .padding(18.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.76f))
+                    .clickable(
+                        interactionSource = null,
+                        indication = null,
+                    ) {
+                        showManualPairDialog = false
+                        session.cancelPairing()
+                    }
+                    .padding(horizontal = 24.dp),
+                contentAlignment = Alignment.Center,
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(20.dp))
+                        .background(GlasspadColors.SurfaceDark)
+                        .border(1.dp, GlasspadColors.GlassBorderTop, RoundedCornerShape(20.dp))
+                        .clickable(interactionSource = null, indication = null) {}
+                        .padding(20.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
                     Text(
                         text = if (session.awaitingApproval) "APPROVAL PENDING" else "ENCRYPTED PAIRING",
@@ -558,39 +510,60 @@ fun HomeScreen(
                         fontFamily = FontFamily.Monospace,
                         fontSize = 14.sp,
                         fontWeight = FontWeight.Bold,
+                        letterSpacing = 0.6.sp,
                     )
+
                     if (!session.awaitingApproval) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text(
-                                text = "SCAN QR",
-                                color = GlasspadColors.TextPrimary,
-                                fontFamily = FontFamily.Monospace,
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.SemiBold,
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Row(
                                 modifier = Modifier
+                                    .weight(1f)
                                     .glassSurface(pillShape, fill = GlasspadColors.GlassFillStrong)
                                     .clickable { showQrScanner = true }
-                                    .padding(horizontal = 10.dp, vertical = 5.dp),
-                            )
-                            Text(
-                                text = "PASTE LINK",
-                                color = GlasspadColors.SignalOrange,
-                                fontFamily = FontFamily.Monospace,
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.SemiBold,
+                                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                                horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                QrCodeVectorIcon(color = GlasspadColors.TextPrimary, size = 14.dp)
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = "SCAN QR",
+                                    color = GlasspadColors.TextPrimary,
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                )
+                            }
+                            Row(
                                 modifier = Modifier
-                                    .glassSurface(pillShape)
+                                    .weight(1f)
+                                    .glassSurface(pillShape, fill = GlasspadColors.GlassFillStrong)
                                     .clickable {
                                         val clip = clipboard.getText()?.text.orEmpty()
                                         if (clip.isNotBlank()) {
                                             pairCodeInput = clip.trim()
                                         }
                                     }
-                                    .padding(horizontal = 10.dp, vertical = 5.dp),
-                            )
+                                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                                horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = "PASTE LINK",
+                                    color = GlasspadColors.SignalOrange,
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    textAlign = TextAlign.Center,
+                                    maxLines = 1,
+                                )
+                            }
                         }
                     }
-                }
 
                 if (session.awaitingApproval) {
                     Row(
@@ -680,6 +653,7 @@ fun HomeScreen(
                         }
                     }
                 }
+            }
             }
         }
     }
