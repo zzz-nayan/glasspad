@@ -70,6 +70,50 @@
               </button>
             </div>
           </div>
+
+          <div class="menu-dropdown hidden" id="menu-debug">
+            <button id="nav-debug-btn" class="menu-item debug-pill" type="button">Debug</button>
+            <div class="dropdown-menu debug-dropdown">
+              <div class="dropdown-row">
+                <span>Screenshot / Demo Mode</span>
+                <span class="dropdown-meta">DEBUG</span>
+              </div>
+              <label class="dropdown-check">
+                <span>Simulate Connected</span>
+                <input id="dbg-sim-conn" type="checkbox" />
+              </label>
+              <label class="dropdown-check">
+                <span>Anonymize Names &amp; IPs</span>
+                <input id="dbg-anon" type="checkbox" />
+              </label>
+              <label class="dropdown-check">
+                <span>Simulate Live Inputs</span>
+                <input id="dbg-demo-inputs" type="checkbox" />
+              </label>
+              <div class="dropdown-sep"></div>
+              <div class="dropdown-field">
+                <span>Custom Device Name</span>
+                <input id="dbg-device-name" class="dark-input" type="text" placeholder="e.g. Pixel 9 Pro / Anonymous" />
+                <div class="dbg-chips">
+                  <button class="dbg-chip" data-name="Anonymous Phone" type="button">Anonymous</button>
+                  <button class="dbg-chip" data-name="Pixel 9 Pro" type="button">Pixel 9</button>
+                  <button class="dbg-chip" data-name="Galaxy S24" type="button">Galaxy S24</button>
+                </div>
+              </div>
+              <div class="dropdown-field">
+                <span>Preview Layout</span>
+                <select id="dbg-layout-select" class="dark-input">
+                  <option value="">Live</option>
+                  <option value="ps5">PS5 DualSense</option>
+                  <option value="xbox">Xbox Series</option>
+                </select>
+              </div>
+              <div class="dropdown-sep"></div>
+              <button id="dbg-reset-btn" class="dropdown-item" type="button">
+                <span>Reset Debug Overrides</span>
+              </button>
+            </div>
+          </div>
         </nav>
       </div>
 

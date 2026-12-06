@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use tauri::{AppHandle, Manager, State, WebviewUrl, WebviewWindowBuilder};
 
-use crate::state::{DesktopState, StatusPayload};
+use crate::state::{DebugOverrides, DesktopState, StatusPayload};
 
 #[tauri::command]
 pub fn get_status(state: State<'_, Arc<DesktopState>>) -> StatusPayload {
@@ -46,6 +46,14 @@ pub fn set_paddle_bindings(
     bindings: [String; 4],
 ) -> Result<StatusPayload, String> {
     state.set_paddle_bindings(bindings)
+}
+
+#[tauri::command]
+pub fn set_debug_overrides(
+    state: State<'_, Arc<DesktopState>>,
+    overrides: DebugOverrides,
+) -> Result<StatusPayload, String> {
+    state.set_debug_overrides(overrides)
 }
 
 #[tauri::command]

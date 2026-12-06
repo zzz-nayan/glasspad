@@ -25,6 +25,15 @@ const helpUpdatesBtn = document.getElementById("help-updates-btn");
 const helpCliBtn = document.getElementById("help-cli-btn");
 const helpLicensesBtn = document.getElementById("help-licenses-btn");
 
+const debugDropdown = document.getElementById("menu-debug");
+const navDebugBtn = document.getElementById("nav-debug-btn");
+const dbgSimConn = document.getElementById("dbg-sim-conn");
+const dbgAnon = document.getElementById("dbg-anon");
+const dbgDemoInputs = document.getElementById("dbg-demo-inputs");
+const dbgDeviceName = document.getElementById("dbg-device-name");
+const dbgLayoutSelect = document.getElementById("dbg-layout-select");
+const dbgResetBtn = document.getElementById("dbg-reset-btn");
+
 const footerSecBtn = document.getElementById("footer-sec-btn");
 const footerConnDot = document.getElementById("footer-conn-dot");
 
@@ -173,20 +182,29 @@ document.addEventListener("keydown", (e) => {
     closeSettingsModal();
     connDropdown.classList.remove("open");
     helpDropdown.classList.remove("open");
+    debugDropdown?.classList.remove("open");
   }
 });
 document.addEventListener("click", (e) => {
   if (!connDropdown.contains(e.target)) connDropdown.classList.remove("open");
   if (!helpDropdown.contains(e.target)) helpDropdown.classList.remove("open");
+  if (debugDropdown && !debugDropdown.contains(e.target)) debugDropdown.classList.remove("open");
 });
 
 navConnectionsBtn.addEventListener("click", () => {
   helpDropdown.classList.remove("open");
+  debugDropdown?.classList.remove("open");
   connDropdown.classList.toggle("open");
 });
 navHelpBtn.addEventListener("click", () => {
   connDropdown.classList.remove("open");
+  debugDropdown?.classList.remove("open");
   helpDropdown.classList.toggle("open");
+});
+navDebugBtn?.addEventListener("click", () => {
+  connDropdown.classList.remove("open");
+  helpDropdown.classList.remove("open");
+  debugDropdown?.classList.toggle("open");
 });
 connSecurityBtn.addEventListener("click", () => {
   connDropdown.classList.remove("open");
@@ -460,6 +478,18 @@ function renderSecurity(status) {
 }
 
 function renderStatus(status) {
+  if (debugDropdown) {
+    debugDropdown.classList.toggle("hidden", !status.debug_build);
+    if (status.debug_build && status.debug_overrides) {
+      const ov = status.debug_overrides;
+      if (document.activeElement !== dbgSimConn) dbgSimConn.checked = Boolean(ov.simulate_connected);
+      if (document.activeElement !== dbgAnon) dbgAnon.checked = Boolean(ov.anonymize_names);
+      if (document.activeElement !== dbgDemoInputs) dbgDemoInputs.checked = Boolean(ov.demo_inputs);
+      if (document.activeElement !== dbgDeviceName) dbgDeviceName.value = ov.custom_device_name || "";
+      if (document.activeElement !== dbgLayoutSelect) dbgLayoutSelect.value = ov.preview_layout || "";
+    }
+  }
+
   footerConnDot.classList.toggle("on", status.connected);
   const devName = status.security?.connected_device_name;
   footerConnDot.title = status.connected
@@ -729,6 +759,47 @@ for (const btn of [helpUpdatesBtn, helpCliBtn, helpLicensesBtn]) {
     helpDropdown.classList.remove("open");
   });
 }
+
+async function pushDebugOverrides() {
+  if (!invoke) return;
+  try {
+    renderStatus(
+      await invoke("set_debug_overrides", {
+        overrides: {
+          simulate_connected: Boolean(dbgSimConn?.checked),
+          anonymize_names: Boolean(dbgAnon?.checked),
+          custom_device_name: dbgDeviceName?.value || "",
+          demo_inputs: Boolean(dbgDemoInputs?.checked),
+          preview_layout: dbgLayoutSelect?.value || "",
+        },
+      })
+    );
+  } catch (err) {
+    showError(String(err));
+  }
+}
+
+dbgSimConn?.addEventListener("change", pushDebugOverrides);
+dbgAnon?.addEventListener("change", pushDebugOverrides);
+dbgDemoInputs?.addEventListener("change", pushDebugOverrides);
+dbgDeviceName?.addEventListener("input", pushDebugOverrides);
+dbgLayoutSelect?.addEventListener("change", pushDebugOverrides);
+
+for (const chip of document.querySelectorAll(".dbg-chip")) {
+  chip.addEventListener("click", () => {
+    if (dbgDeviceName) dbgDeviceName.value = chip.dataset.name || "";
+    pushDebugOverrides();
+  });
+}
+
+dbgResetBtn?.addEventListener("click", () => {
+  if (dbgSimConn) dbgSimConn.checked = false;
+  if (dbgAnon) dbgAnon.checked = false;
+  if (dbgDemoInputs) dbgDemoInputs.checked = false;
+  if (dbgDeviceName) dbgDeviceName.value = "";
+  if (dbgLayoutSelect) dbgLayoutSelect.value = "";
+  pushDebugOverrides();
+});
 
 presetSelect.addEventListener("change", async () => {
   if (!invoke) return;

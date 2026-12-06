@@ -22,6 +22,7 @@ fn main() {
             commands::set_deadzone,
             commands::set_gyro_config,
             commands::set_paddle_bindings,
+            commands::set_debug_overrides,
             commands::toggle_adb,
             commands::test_rumble,
             commands::set_security_mode,

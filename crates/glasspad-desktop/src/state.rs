@@ -119,8 +119,19 @@ fn save_settings(inner: &DesktopInner) {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct DebugOverrides {
+    pub simulate_connected: bool,
+    pub anonymize_names: bool,
+    pub custom_device_name: String,
+    pub demo_inputs: bool,
+    pub preview_layout: String,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct StatusPayload {
+    pub debug_build: bool,
+    pub debug_overrides: DebugOverrides,
     pub lan_ip: String,
     pub port: u16,
     pub active_target: String,
@@ -164,6 +175,8 @@ struct DesktopInner {
     gyro_invert_x: bool,
     gyro_invert_y: bool,
     paddle_bindings: [String; 4],
+    #[cfg(debug_assertions)]
+    debug_overrides: DebugOverrides,
     vigem_ready: bool,
     dry_run: bool,
     adb_active: bool,
@@ -212,6 +225,8 @@ impl DesktopState {
                 gyro_invert_x: saved.gyro_invert_x,
                 gyro_invert_y: saved.gyro_invert_y,
                 paddle_bindings,
+                #[cfg(debug_assertions)]
+                debug_overrides: DebugOverrides::default(),
                 vigem_ready: false,
                 dry_run: false,
                 adb_active: false,
@@ -351,6 +366,17 @@ impl DesktopState {
             apply_profile_locked(&guard);
             save_settings(&guard);
         }
+        Ok(self.status())
+    }
+
+    pub fn set_debug_overrides(&self, overrides: DebugOverrides) -> Result<StatusPayload, String> {
+        #[cfg(debug_assertions)]
+        {
+            let mut guard = self.inner.lock().map_err(|_| "state lock poisoned".to_string())?;
+            guard.debug_overrides = overrides;
+        }
+        #[cfg(not(debug_assertions))]
+        let _ = overrides;
         Ok(self.status())
     }
 
@@ -530,6 +556,8 @@ impl DesktopState {
 
         let Ok(guard) = self.inner.lock() else {
             return StatusPayload {
+                debug_build: cfg!(debug_assertions),
+                debug_overrides: DebugOverrides::default(),
                 lan_ip,
                 port: 5555,
                 active_target: TargetKind::DualShock4.display_name().to_string(),
@@ -565,8 +593,11 @@ impl DesktopState {
             .map(|e| e.security_snapshot())
             .unwrap_or(empty_sec);
 
-        match snap {
+        #[cfg_attr(not(debug_assertions), allow(unused_mut))]
+        let mut payload = match snap {
             Some(s) => StatusPayload {
+                debug_build: cfg!(debug_assertions),
+                debug_overrides: active_debug_overrides(&guard),
                 lan_ip,
                 port: guard.port,
                 active_target: s.target.display_name().to_string(),
@@ -594,6 +625,8 @@ impl DesktopState {
                 security: sec,
             },
             None => StatusPayload {
+                debug_build: cfg!(debug_assertions),
+                debug_overrides: active_debug_overrides(&guard),
                 lan_ip,
                 port: guard.port,
                 active_target: TargetKind::DualShock4.display_name().to_string(),
@@ -620,7 +653,12 @@ impl DesktopState {
                 state: CanonicalState::default(),
                 security: sec,
             },
-        }
+        };
+
+        #[cfg(debug_assertions)]
+        apply_debug_overrides(&mut payload, &guard.debug_overrides);
+
+        payload
     }
 
     pub fn shutdown(&self) {
@@ -749,4 +787,85 @@ fn build_profile_from_inner(inner: &DesktopInner) -> MappingProfile {
         }
     }
     profile
+}
+
+#[cfg(debug_assertions)]
+fn active_debug_overrides(inner: &DesktopInner) -> DebugOverrides {
+    inner.debug_overrides.clone()
+}
+
+#[cfg(not(debug_assertions))]
+fn active_debug_overrides(_inner: &DesktopInner) -> DebugOverrides {
+    DebugOverrides::default()
+}
+
+#[cfg(debug_assertions)]
+fn apply_debug_overrides(payload: &mut StatusPayload, ov: &DebugOverrides) {
+    if ov.anonymize_names {
+        payload.lan_ip = "192.168.1.10".to_string();
+        if payload.client_addr.is_some() {
+            payload.client_addr = Some("UDP 192.168.1.24:54321".to_string());
+        }
+        payload.security.connected_device_id = Some("gp-anon-device".to_string());
+        for (i, dev) in payload.security.trusted_devices.iter_mut().enumerate() {
+            dev.device_name = format!("Anonymous Phone {}", i + 1);
+            dev.device_id = format!("gp-anon-{:02}", i + 1);
+            dev.last_ip = Some(format!("192.168.1.{}", 24 + i));
+        }
+    }
+
+    let custom_name = ov.custom_device_name.trim();
+    if !custom_name.is_empty() {
+        payload.security.connected_device_name = Some(custom_name.to_string());
+        if let Some(first) = payload.security.trusted_devices.first_mut() {
+            first.device_name = custom_name.to_string();
+        }
+    } else if ov.anonymize_names && payload.security.connected_device_name.is_some() {
+        payload.security.connected_device_name = Some("Anonymous Phone".to_string());
+    }
+
+    if ov.simulate_connected {
+        payload.connected = true;
+        payload.packet_rate_hz = payload.packet_rate_hz.max(240);
+        if payload.client_addr.is_none() {
+            payload.client_addr = Some("UDP 192.168.1.24:54321".to_string());
+        }
+        if payload.security.connected_device_name.is_none() {
+            payload.security.connected_device_name = Some(if !custom_name.is_empty() {
+                custom_name.to_string()
+            } else if ov.anonymize_names {
+                "Anonymous Phone".to_string()
+            } else {
+                "Pixel 9 Pro".to_string()
+            });
+        }
+    }
+
+    match ov.preview_layout.as_str() {
+        "ps5" | "ds4" => {
+            payload.target_mode = "ds4".to_string();
+            payload.active_target = TargetKind::DualShock4.display_name().to_string();
+            payload.phone_layout = Some(TargetKind::DualShock4.display_name().to_string());
+        }
+        "xbox" => {
+            payload.target_mode = "xbox".to_string();
+            payload.active_target = TargetKind::XboxSeries.display_name().to_string();
+            payload.phone_layout = Some(TargetKind::XboxSeries.display_name().to_string());
+        }
+        _ => {}
+    }
+
+    if ov.demo_inputs {
+        payload.state.lx = 12800;
+        payload.state.ly = 18500;
+        payload.state.rx = -11000;
+        payload.state.ry = 9400;
+        payload.state.lt = 190;
+        payload.state.rt = 250;
+        payload.state.set_button(CanonicalButton::South, true);
+        payload.state.set_button(CanonicalButton::L1, true);
+        if payload.lightbar.is_none() {
+            payload.lightbar = Some([64, 156, 255]);
+        }
+    }
 }
