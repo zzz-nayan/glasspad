@@ -1,5 +1,4 @@
 param(
-    [string]$Version = "1.0.0",
     [switch]$Android
 )
 
@@ -24,14 +23,14 @@ $desktopSrc = Join-Path $root "target\release\glasspad-desktop.exe"
 Copy-Item -Force $cliSrc (Join-Path $payloadDir "glasspad.exe")
 Copy-Item -Force $desktopSrc (Join-Path $payloadDir "glasspad-desktop.exe")
 
-Write-Host "3/4 Building Custom UI Installer (GlasspadSetup.exe)..." -ForegroundColor Cyan
+Write-Host "3/4 Building Custom UI Installer (GlasspadSetup-win64.exe)..." -ForegroundColor Cyan
 cargo build --release -p glasspad-installer --manifest-path (Join-Path $root "Cargo.toml")
 if ($LASTEXITCODE -ne 0) { throw "Installer release build failed" }
 
-$setupOut = Join-Path $distDir "GlasspadSetup-v$Version-win64.exe"
+$setupOut = Join-Path $distDir "GlasspadSetup-win64.exe"
 Copy-Item -Force (Join-Path $root "target\release\GlasspadSetup.exe") $setupOut
 
-$cliZip = Join-Path $distDir "glasspad-cli-v$Version-win64.zip"
+$cliZip = Join-Path $distDir "glasspad-cli-win64.zip"
 Compress-Archive -Force -Path $cliSrc -DestinationPath $cliZip
 
 if ($Android) {
@@ -43,8 +42,7 @@ if ($Android) {
         $apkDir = Join-Path $root "android\app\build\outputs\apk\release"
         $apk = Get-ChildItem -Path $apkDir -Filter "*.apk" | Select-Object -First 1
         if ($apk) {
-            $apkOut = Join-Path $distDir "glasspad-android-v$Version.apk"
-            Copy-Item -Force $apk.FullName $apkOut
+            Copy-Item -Force $apk.FullName (Join-Path $distDir "glasspad-android.apk")
         }
     } finally {
         Pop-Location
