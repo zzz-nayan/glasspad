@@ -28,6 +28,7 @@ class ControllerSession(
     var host by mutableStateOf(settings.loadHost())
     var port by mutableStateOf(settings.loadPort())
     var transportMode by mutableStateOf(settings.loadTransportMode())
+    var usbWiredIp by mutableStateOf<String?>(null)
     var triggerTensionEnabled by mutableStateOf(settings.loadTriggerTensionEnabled())
         private set
     var gyroEnabled by mutableStateOf(settings.loadGyroEnabled())
@@ -64,8 +65,21 @@ class ControllerSession(
 
     private val mainHandler = Handler(Looper.getMainLooper())
 
-    private fun hostStorageKey(): String =
-        if (transportMode == TransportMode.TCP_ADB) "127.0.0.1:$port" else "${host.trim()}:$port"
+    private fun effectiveEndpoint(): Pair<String, TransportMode> {
+        if (transportMode == TransportMode.TCP_ADB) {
+            val wired = usbWiredIp?.trim().orEmpty()
+            if (wired.isNotEmpty()) {
+                return wired to TransportMode.UDP
+            }
+            return "127.0.0.1" to TransportMode.TCP_ADB
+        }
+        return host.trim() to TransportMode.UDP
+    }
+
+    private fun hostStorageKey(): String {
+        val (targetHost, _) = effectiveEndpoint()
+        return "$targetHost:$port"
+    }
 
     private val transport: SocketTransport = SocketTransport(
         onRumble = onRumble,
@@ -242,12 +256,12 @@ class ControllerSession(
         awaitingApproval = false
         isConnecting = true
         persistSettings()
-        val targetHost = if (transportMode == TransportMode.TCP_ADB) "127.0.0.1" else host.trim()
+        val (targetHost, effectiveMode) = effectiveEndpoint()
         val savedKey = settings.loadSessionKeyHex(hostStorageKey())
         transport.start(
             host = targetHost,
             port = port,
-            mode = transportMode,
+            mode = effectiveMode,
             targetHint = selectedLayout.targetHint,
             deviceId = deviceId,
             deviceName = deviceName,
@@ -272,11 +286,11 @@ class ControllerSession(
         pairingError = null
         awaitingApproval = false
         isConnecting = true
-        val targetHost = if (transportMode == TransportMode.TCP_ADB) "127.0.0.1" else host.trim()
+        val (targetHost, effectiveMode) = effectiveEndpoint()
         transport.start(
             host = targetHost,
             port = port,
-            mode = transportMode,
+            mode = effectiveMode,
             targetHint = selectedLayout.targetHint,
             deviceId = deviceId,
             deviceName = deviceName,

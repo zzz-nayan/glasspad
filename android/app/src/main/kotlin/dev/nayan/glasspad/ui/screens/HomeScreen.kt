@@ -1,5 +1,9 @@
 package dev.nayan.glasspad.ui.screens
 
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.provider.Settings
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -25,6 +29,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -37,6 +42,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
@@ -71,12 +77,20 @@ fun HomeScreen(
     var showManualPairDialog by remember { mutableStateOf(false) }
     var showQrScanner by remember { mutableStateOf(false) }
     val clipboard = LocalClipboardManager.current
+    val context = LocalContext.current
+    var usbTetherActive by remember { mutableStateOf(LanDiscovery.hasActiveUsbNetwork()) }
 
     fun scanLan() {
         scanning = true
+        usbTetherActive = LanDiscovery.hasActiveUsbNetwork()
         LanDiscovery.scan { hosts ->
             discovered = hosts
-            if (hosts.size == 1 && session.connectedHostLabel == null) {
+            val usbMatch = hosts.firstOrNull { it.viaUsb }
+            session.usbWiredIp = usbMatch?.ip
+            if (usbMatch != null && session.transportMode == TransportMode.TCP_ADB) {
+                session.port = usbMatch.port
+                session.connectedHostLabel = usbMatch.name
+            } else if (hosts.size == 1 && session.connectedHostLabel == null) {
                 session.connectedHostLabel = hosts.first().name
                 session.host = hosts.first().ip
                 session.port = hosts.first().port
@@ -88,6 +102,19 @@ fun HomeScreen(
 
     LaunchedEffect(Unit) {
         scanLan()
+    }
+
+    val hostActivity = context as? androidx.activity.ComponentActivity
+    DisposableEffect(hostActivity) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME &&
+                session.transportMode == TransportMode.TCP_ADB
+            ) {
+                scanLan()
+            }
+        }
+        hostActivity?.lifecycle?.addObserver(observer)
+        onDispose { hostActivity?.lifecycle?.removeObserver(observer) }
     }
 
     val cardShape = RoundedCornerShape(16.dp)
@@ -161,7 +188,7 @@ fun HomeScreen(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = if (session.transportMode == TransportMode.UDP) "WI-FI UDP" else "USB ADB (DIRECT)",
+                        text = if (session.transportMode == TransportMode.UDP) "WI-FI UDP" else "WIRED USB",
                         color = GlasspadColors.TextPrimary,
                         fontFamily = FontFamily.Monospace,
                         fontSize = 14.sp,
@@ -178,6 +205,9 @@ fun HomeScreen(
                                     TransportMode.UDP
                                 }
                                 session.persistSettings()
+                                if (session.transportMode == TransportMode.TCP_ADB) {
+                                    scanLan()
+                                }
                             }
                             .padding(horizontal = 12.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -286,12 +316,69 @@ fun HomeScreen(
                         )
                     }
                 } else {
-                    Text(
-                        text = "TARGET: 127.0.0.1:${session.port} (ADB REVERSE)",
-                        color = GlasspadColors.TextMuted,
-                        fontFamily = FontFamily.Monospace,
-                        fontSize = 12.sp,
-                    )
+                    val usbHost = discovered.firstOrNull { it.viaUsb }
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = when {
+                                    usbHost != null -> "USB READY • ${usbHost.name} (${usbHost.ip})"
+                                    usbTetherActive -> "USB LINK ACTIVE • TAP SCAN"
+                                    else -> "NO DEVELOPER MODE NEEDED"
+                                },
+                                color = if (usbHost != null) GlasspadColors.SignalOrange else GlasspadColors.TextMuted,
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 11.sp,
+                            )
+                            Row(
+                                modifier = Modifier
+                                    .glassSurface(pillShape)
+                                    .clickable(enabled = !scanning) { scanLan() }
+                                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                ScanVectorIcon(color = GlasspadColors.TextPrimary, size = 13.dp)
+                                Text(
+                                    text = if (scanning) "SCANNING" else "SCAN",
+                                    color = GlasspadColors.TextPrimary,
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 10.sp,
+                                )
+                            }
+                        }
+
+                        if (usbHost == null) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .glassSurface(RoundedCornerShape(12.dp), fill = GlasspadColors.GlassFillStrong)
+                                    .clickable { openUsbTetheringSettings(context) }
+                                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(
+                                        text = "OPEN USB TETHERING",
+                                        color = GlasspadColors.TextPrimary,
+                                        fontFamily = FontFamily.Monospace,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                    Text(
+                                        text = "Plug USB cable, flip USB Tethering ON, then tap CONNECT",
+                                        color = GlasspadColors.TextMuted,
+                                        fontSize = 11.sp,
+                                    )
+                                }
+                                ArrowVectorIcon(color = GlasspadColors.SignalOrange, size = 14.dp)
+                            }
+                        }
+                    }
                 }
 
                 session.connectionError?.let { err ->
@@ -668,6 +755,22 @@ fun HomeScreen(
             },
             onDismiss = { showQrScanner = false },
         )
+    }
+}
+
+private fun openUsbTetheringSettings(context: Context) {
+    val candidates = listOf(
+        Intent().setComponent(ComponentName("com.android.settings", "com.android.settings.TetherSettings")),
+        Intent(Settings.ACTION_WIRELESS_SETTINGS),
+        Intent(Settings.ACTION_SETTINGS),
+    )
+    for (intent in candidates) {
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        val started = runCatching {
+            context.startActivity(intent)
+            true
+        }.getOrDefault(false)
+        if (started) return
     }
 }
 

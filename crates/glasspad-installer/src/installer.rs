@@ -351,7 +351,7 @@ fn register_uninstall_entry(
     let pairs = [
         ("DisplayName", "Glasspad"),
         ("DisplayVersion", APP_VERSION),
-        ("Publisher", "Nayan Keshri"),
+        ("Publisher", "zzz-nayan"),
         ("InstallLocation", &install_dir.to_string_lossy()),
         ("DisplayIcon", &icon_path.to_string_lossy()),
         ("UninstallString", &uninstall_cmd),
@@ -444,12 +444,12 @@ mod tests {
     #[test]
     fn merge_user_path_deduplicates_trailing_slashes() {
         let out = merge_user_path(
-            r"C:\Tools;C:\Users\Nayan\AppData\Local\Programs\Glasspad\",
-            r"C:\Users\Nayan\AppData\Local\Programs\Glasspad",
+            r"C:\Tools;C:\Users\zzz-nayan\AppData\Local\Programs\Glasspad\",
+            r"C:\Users\zzz-nayan\AppData\Local\Programs\Glasspad",
         );
         assert_eq!(
             out,
-            r"C:\Tools;C:\Users\Nayan\AppData\Local\Programs\Glasspad"
+            r"C:\Tools;C:\Users\zzz-nayan\AppData\Local\Programs\Glasspad"
         );
     }
 

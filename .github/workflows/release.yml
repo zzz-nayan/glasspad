@@ -40,6 +40,11 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@v4
 
+      - name: Install Android SDK 37.1 if missing
+        run: |
+          yes | "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+          "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" "platforms;android-37.1" || true
+
       - name: Configure optional release keystore
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}

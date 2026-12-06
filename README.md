@@ -40,11 +40,11 @@ Download the APK on your phone, tap to install, open **Glasspad**, and tap **CON
 ---
 
 <details>
-<summary>Optional: USB Wired Mode (Lowest Latency)</summary>
+<summary>Optional: Wired USB Mode (Zero Developer Mode Required)</summary>
 
-1. Enable **USB Debugging** on your Android phone and plug it into your PC.
-2. In Glasspad Desktop, click **Connections → USB ADB Tunnel** (or run `glasspad adb forward`).
-3. Switch the Android app to **USB** mode and tap **CONNECT**.
+1. Plug your phone into your PC via USB.
+2. In the Android app, tap **SWITCH TO USB** → tap **OPEN USB TETHERING** and flip **USB Tethering** ON (opens the exact screen in 1 tap).
+3. Tap **CONNECT** — Glasspad automatically detects your PC over the USB cable.
 
 </details>
 
@@ -76,4 +76,4 @@ cd android
 
 ## License
 
-[MIT](LICENSE) © Nayan Keshri
+[MIT](LICENSE) © zzz-nayan
