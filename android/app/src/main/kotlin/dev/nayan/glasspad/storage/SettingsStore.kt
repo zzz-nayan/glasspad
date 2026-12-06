@@ -22,7 +22,7 @@ enum class TriggerTension(val label: String, val exponent: Float) {
 class SettingsStore(context: Context) {
     private val prefs = context.getSharedPreferences("glasspad_prefs", Context.MODE_PRIVATE)
 
-    fun loadHost(): String = prefs.getString("host", "192.168.1.39") ?: "192.168.1.39"
+    fun loadHost(): String = prefs.getString("host", "") ?: ""
     fun loadPort(): Int = prefs.getInt("port", 5555).coerceIn(1, 65535)
     fun loadTransportMode(): TransportMode {
         val raw = prefs.getString("transport", TransportMode.UDP.name)

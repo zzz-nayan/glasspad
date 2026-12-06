@@ -75,6 +75,20 @@ const paddleSelects = [
   document.getElementById("paddle-4-select"),
 ];
 const errBanner = document.getElementById("err-banner");
+const errBannerText = document.getElementById("err-banner-text");
+const errSwitchPortBtn = document.getElementById("err-switch-port-btn");
+
+const settingsStatusBanner = document.getElementById("settings-status-banner");
+const settingsDirtyHint = document.getElementById("settings-dirty-hint");
+const saveSettingsBtn = document.getElementById("save-settings-btn");
+
+const portInput = document.getElementById("port-input");
+const applyPortBtn = document.getElementById("apply-port-btn");
+const retryEngineBtn = document.getElementById("retry-engine-btn");
+const portStatusPill = document.getElementById("port-status-pill");
+const portStatusDot = document.getElementById("port-status-dot");
+const portStatusText = document.getElementById("port-status-text");
+const settingsEndpointVal = document.getElementById("settings-endpoint-val");
 
 const PADDLE_OPTIONS = [
   ["south", "South (A / Cross)"],
@@ -111,6 +125,11 @@ let currentPairUri = "";
 let lastQrSvg = "";
 let lastDevicesSig = "";
 let activePairId = null;
+let currentSecurityMode = "free";
+let lastStatus = null;
+let statusEpoch = 0;
+const dirtyFields = new Set();
+let transientBanner = null;
 
 const BTN = {
   DPAD_UP: 1 << 0,
@@ -141,6 +160,7 @@ async function openSettingsModal(tabName = null) {
   if (tabName) switchSettingsTab(tabName);
   settingsModal.classList.remove("hidden");
   navSettingsBtn?.classList.add("active");
+  refreshStatus();
 }
 
 function closeSettingsModal() {
@@ -159,6 +179,9 @@ function switchSettingsTab(tabName) {
   for (const [key, pane] of Object.entries(tabPanes)) {
     pane.classList.toggle("hidden", key !== tabName);
   }
+  if (tabName === "security" && lastStatus?.port_conflict && portInput) {
+    setTimeout(() => portInput.focus(), 40);
+  }
 }
 window.switchSettingsTab = switchSettingsTab;
 
@@ -175,7 +198,10 @@ navSettingsBtn.addEventListener("click", () => {
 });
 closeSettingsBtn.addEventListener("click", closeSettingsModal);
 settingsModal.addEventListener("click", (e) => {
-  if (e.target === settingsModal) closeSettingsModal();
+  if (!isSettingsWindow && e.target === settingsModal) closeSettingsModal();
+});
+errSwitchPortBtn?.addEventListener("click", () => {
+  openSettingsModal("security");
 });
 document.addEventListener("keydown", (e) => {
   if (e.key === "Escape") {
@@ -216,13 +242,60 @@ for (const btn of settingsTabs) {
   btn.addEventListener("click", () => switchSettingsTab(btn.dataset.tab));
 }
 
-function showError(msg) {
+function updateDirtyUi() {
+  if (!settingsDirtyHint) return;
+  if (dirtyFields.size > 0) {
+    settingsDirtyHint.textContent = "Unsaved changes";
+    settingsDirtyHint.classList.add("dirty");
+  } else {
+    settingsDirtyHint.textContent = "All changes saved";
+    settingsDirtyHint.classList.remove("dirty");
+  }
+}
+
+function setTransientBanner(kind, text, durationMs = 2600) {
+  transientBanner = { kind, text, until: Date.now() + durationMs };
+  renderSettingsBanner(lastStatus);
+  setTimeout(() => {
+    if (transientBanner && Date.now() >= transientBanner.until) {
+      transientBanner = null;
+      renderSettingsBanner(lastStatus);
+    }
+  }, durationMs + 50);
+}
+
+function renderSettingsBanner(status) {
+  if (!settingsStatusBanner) return;
+  if (transientBanner && Date.now() < transientBanner.until) {
+    settingsStatusBanner.className = `settings-status-banner ${transientBanner.kind}`;
+    settingsStatusBanner.textContent = transientBanner.text;
+    return;
+  }
+  transientBanner = null;
+  if (status?.port_conflict && status.last_error) {
+    settingsStatusBanner.className = "settings-status-banner err";
+    settingsStatusBanner.textContent = status.last_error;
+  } else if (status?.last_error && !status.dry_run) {
+    settingsStatusBanner.className = "settings-status-banner err";
+    settingsStatusBanner.textContent = status.last_error;
+  } else if (status?.last_error && status.dry_run) {
+    settingsStatusBanner.className = "settings-status-banner info";
+    settingsStatusBanner.textContent = status.last_error;
+  } else {
+    settingsStatusBanner.className = "settings-status-banner hidden";
+    settingsStatusBanner.textContent = "";
+  }
+}
+
+function showError(msg, portConflict = false) {
   if (!msg) {
     errBanner.classList.add("hidden");
-    errBanner.textContent = "";
+    if (errBannerText) errBannerText.textContent = "";
+    errSwitchPortBtn?.classList.add("hidden");
   } else {
     errBanner.classList.remove("hidden");
-    errBanner.textContent = msg;
+    if (errBannerText) errBannerText.textContent = msg;
+    errSwitchPortBtn?.classList.toggle("hidden", !portConflict);
   }
 }
 
@@ -393,8 +466,10 @@ function renderTrustedDevices(sec) {
 
 devicesList.addEventListener("click", async (e) => {
   if (!invoke) return;
-  const target = e.target;
+  const target = e.target.closest("button");
+  if (!target) return;
   try {
+    statusEpoch += 1;
     if (target.classList.contains("dev-toggle-btn")) {
       renderStatus(
         await invoke("set_device_enabled", {
@@ -429,13 +504,20 @@ devicesList.addEventListener("click", async (e) => {
     }
   } catch (err) {
     showError(String(err));
+    setTransientBanner("err", String(err), 4000);
   }
 });
 
 function renderSecurity(status) {
   const sec = status.security;
   if (!sec) return;
-  const isEncrypted = sec.mode === "encrypted";
+  const isEncrypted =
+    dirtyFields.has("security_mode")
+      ? currentSecurityMode === "encrypted"
+      : sec.mode === "encrypted";
+  if (!dirtyFields.has("security_mode")) {
+    currentSecurityMode = sec.mode || "free";
+  }
 
   footerSecBtn.classList.toggle("encrypted", isEncrypted);
   footerSecBtn.title = isEncrypted
@@ -478,6 +560,8 @@ function renderSecurity(status) {
 }
 
 function renderStatus(status) {
+  lastStatus = status;
+
   if (debugDropdown) {
     debugDropdown.classList.toggle("hidden", !status.debug_build);
     if (status.debug_build && status.debug_overrides) {
@@ -522,31 +606,61 @@ function renderStatus(status) {
     imuSep.classList.add("hidden");
   }
 
-  if (document.activeElement !== presetSelect) presetSelect.value = status.preset;
-  if (document.activeElement !== deadzoneRange) deadzoneRange.value = String(status.deadzone);
-  deadzoneVal.textContent = `${Math.round(status.deadzone * 100)}%`;
-  if (document.activeElement !== targetModeSelect) {
+  if (settingsEndpointVal) {
+    settingsEndpointVal.textContent = `${status.lan_ip}:${status.port}`;
+  }
+  if (portStatusPill && portStatusDot && portStatusText) {
+    const hasConflict = Boolean(status.port_conflict || !status.engine_running);
+    portStatusPill.classList.toggle("err", hasConflict);
+    portStatusDot.classList.toggle("on", Boolean(status.engine_running));
+    portStatusText.textContent = status.engine_running
+      ? `Listening on :${status.port}`
+      : status.port_conflict
+        ? `Port :${status.port} in use`
+        : "Stopped";
+  }
+  if (retryEngineBtn) {
+    retryEngineBtn.classList.toggle("hidden", Boolean(status.engine_running));
+  }
+  if (portInput && !dirtyFields.has("port") && document.activeElement !== portInput) {
+    portInput.value = String(status.port);
+  }
+
+  if (!dirtyFields.has("preset") && document.activeElement !== presetSelect) {
+    presetSelect.value = status.preset;
+  }
+  if (!dirtyFields.has("deadzone") && document.activeElement !== deadzoneRange) {
+    deadzoneRange.value = String(status.deadzone);
+    deadzoneVal.textContent = `${Math.round(status.deadzone * 100)}%`;
+  }
+  if (!dirtyFields.has("target_mode") && document.activeElement !== targetModeSelect) {
     targetModeSelect.value = status.target_mode || (status.force_xbox ? "xbox" : "auto");
   }
-  if (document.activeElement !== gyroModeSelect && status.gyro_mode) {
+  if (!dirtyFields.has("gyro_mode") && document.activeElement !== gyroModeSelect && status.gyro_mode) {
     gyroModeSelect.value = status.gyro_mode;
   }
-  if (document.activeElement !== gyroActivationSelect && status.gyro_activation) {
+  if (
+    !dirtyFields.has("gyro_activation") &&
+    document.activeElement !== gyroActivationSelect &&
+    status.gyro_activation
+  ) {
     gyroActivationSelect.value = status.gyro_activation;
   }
-  if (document.activeElement !== gyroSensRange && status.gyro_sensitivity != null) {
+  if (
+    !dirtyFields.has("gyro_sensitivity") &&
+    document.activeElement !== gyroSensRange &&
+    status.gyro_sensitivity != null
+  ) {
     gyroSensRange.value = String(status.gyro_sensitivity);
-  }
-  if (status.gyro_sensitivity != null) {
     gyroSensVal.textContent = `${Number(status.gyro_sensitivity).toFixed(1)}x`;
   }
-  if (document.activeElement !== gyroInvertX) {
+  if (!dirtyFields.has("gyro_invert_x") && document.activeElement !== gyroInvertX) {
     gyroInvertX.checked = Boolean(status.gyro_invert_x);
   }
-  if (document.activeElement !== gyroInvertY) {
+  if (!dirtyFields.has("gyro_invert_y") && document.activeElement !== gyroInvertY) {
     gyroInvertY.checked = Boolean(status.gyro_invert_y);
   }
-  if (Array.isArray(status.paddle_bindings)) {
+  if (!dirtyFields.has("paddles") && Array.isArray(status.paddle_bindings)) {
     paddleSelects.forEach((sel, idx) => {
       if (sel && document.activeElement !== sel && status.paddle_bindings[idx]) {
         sel.value = status.paddle_bindings[idx];
@@ -558,8 +672,10 @@ function renderStatus(status) {
   connAdbBadge.textContent = currentAdb ? "ON" : "OFF";
   connAdbBadge.classList.toggle("on", currentAdb);
 
-  showError(status.last_error);
+  showError(status.last_error, Boolean(status.port_conflict));
+  renderSettingsBanner(status);
   renderSecurity(status);
+  updateDirtyUi();
 
   const tMode = status.target_mode || (status.force_xbox ? "xbox" : "auto");
   const modelName = tMode === "auto"
@@ -627,38 +743,172 @@ function renderStatus(status) {
 
 async function refreshStatus() {
   if (!invoke) return;
+  const epochAtStart = statusEpoch;
   try {
-    renderStatus(await invoke("get_status"));
+    const next = await invoke("get_status");
+    if (epochAtStart !== statusEpoch) return;
+    renderStatus(next);
   } catch (err) {
-    showError(String(err));
+    if (epochAtStart === statusEpoch) {
+      showError(String(err));
+    }
   }
 }
 
-// Security Mode & Pairing Actions
-modeFreeBtn.addEventListener("click", async () => {
-  if (!invoke) return;
-  try {
-    renderStatus(await invoke("set_security_mode", { mode: "free" }));
-  } catch (err) {
-    showError(String(err));
+async function saveSettingsPatch(patch, keys, successMsg = null) {
+  for (const key of keys) {
+    dirtyFields.add(key);
   }
-});
+  updateDirtyUi();
+  if (!invoke) {
+    for (const key of keys) dirtyFields.delete(key);
+    updateDirtyUi();
+    if (successMsg) setTransientBanner("ok", successMsg);
+    return null;
+  }
+  statusEpoch += 1;
+  try {
+    const next = await invoke("update_settings", { settings: patch });
+    for (const key of keys) {
+      dirtyFields.delete(key);
+    }
+    updateDirtyUi();
+    renderStatus(next);
+    if (successMsg && !next.port_conflict) {
+      setTransientBanner("ok", successMsg);
+    }
+    return next;
+  } catch (err) {
+    const msg = String(err);
+    showError(msg);
+    setTransientBanner("err", msg, 4000);
+    return null;
+  }
+}
 
-modeEncryptedBtn.addEventListener("click", async () => {
-  if (!invoke) return;
+function parseValidatedPort() {
+  const raw = Number(portInput?.value);
+  if (!Number.isInteger(raw) || raw < 1024 || raw > 65535) {
+    setTransientBanner("err", "Listen port must be an integer between 1024 and 65535.", 4000);
+    portInput?.focus();
+    return null;
+  }
+  return raw;
+}
+
+async function applyPortChange() {
+  const port = parseValidatedPort();
+  if (port == null) return;
+  const next = await saveSettingsPatch({ port }, ["port"], `Listening on port ${port}`);
+  if (next && next.port_conflict) {
+    setTransientBanner("err", next.last_error || `Port ${port} is already in use.`, 5000);
+  }
+}
+
+async function saveAllSettings() {
+  const port = parseValidatedPort();
+  if (port == null) return;
+  const payload = {
+    port,
+    target_mode: targetModeSelect.value,
+    preset: presetSelect.value,
+    deadzone: Number(deadzoneRange.value),
+    gyro_mode: gyroModeSelect.value,
+    gyro_activation: gyroActivationSelect.value,
+    gyro_sensitivity: Number(gyroSensRange.value || 1.0),
+    gyro_invert_x: gyroInvertX.checked,
+    gyro_invert_y: gyroInvertY.checked,
+    paddle_bindings: paddleSelects.map((s) => s.value),
+    security_mode: currentSecurityMode,
+  };
+  const allKeys = [
+    "port",
+    "target_mode",
+    "preset",
+    "deadzone",
+    "gyro_mode",
+    "gyro_activation",
+    "gyro_sensitivity",
+    "gyro_invert_x",
+    "gyro_invert_y",
+    "paddles",
+    "security_mode",
+  ];
+  await saveSettingsPatch(payload, allKeys, "Settings saved");
+}
+
+// Security Mode & Pairing Actions
+async function switchSecurityMode(nextMode) {
+  currentSecurityMode = nextMode;
+  dirtyFields.add("security_mode");
+  modeFreeBtn.classList.toggle("active", nextMode === "free");
+  modeEncryptedBtn.classList.toggle("active", nextMode === "encrypted");
+  pairingPanel.classList.toggle("hidden", nextMode !== "encrypted");
+  modeDescription.textContent =
+    nextMode === "encrypted"
+      ? "Encrypted mode blocks untrusted clients with AES-256-GCM and requires code pairing + approval."
+      : "Free mode accepts any controller client on your local network without pairing.";
+  if (!invoke) {
+    dirtyFields.delete("security_mode");
+    updateDirtyUi();
+    setTransientBanner("ok", `Security mode set to ${nextMode}`);
+    return;
+  }
+  statusEpoch += 1;
   try {
-    renderStatus(await invoke("set_security_mode", { mode: "encrypted" }));
+    const next = await invoke("set_security_mode", { mode: nextMode });
+    dirtyFields.delete("security_mode");
+    updateDirtyUi();
+    renderStatus(next);
+    setTransientBanner("ok", `Security mode: ${nextMode === "encrypted" ? "Encrypted" : "Free"}`);
   } catch (err) {
-    showError(String(err));
+    dirtyFields.delete("security_mode");
+    updateDirtyUi();
+    const msg = String(err);
+    showError(msg);
+    setTransientBanner("err", msg, 4000);
+  }
+}
+
+modeFreeBtn.addEventListener("click", () => switchSecurityMode("free"));
+modeEncryptedBtn.addEventListener("click", () => switchSecurityMode("encrypted"));
+
+portInput?.addEventListener("input", () => {
+  dirtyFields.add("port");
+  updateDirtyUi();
+});
+portInput?.addEventListener("keydown", (e) => {
+  if (e.key === "Enter") {
+    e.preventDefault();
+    applyPortChange();
   }
 });
+applyPortBtn?.addEventListener("click", applyPortChange);
+retryEngineBtn?.addEventListener("click", async () => {
+  if (!invoke) return;
+  statusEpoch += 1;
+  try {
+    const next = await invoke("retry_engine");
+    renderStatus(next);
+    if (next.engine_running) {
+      setTransientBanner("ok", `Listening on port ${next.port}`);
+    } else if (next.last_error) {
+      setTransientBanner("err", next.last_error, 4500);
+    }
+  } catch (err) {
+    setTransientBanner("err", String(err), 4000);
+  }
+});
+saveSettingsBtn?.addEventListener("click", saveAllSettings);
 
 rotateCodeBtn.addEventListener("click", async () => {
   if (!invoke) return;
+  statusEpoch += 1;
   try {
     renderStatus(await invoke("rotate_pairing_code"));
   } catch (err) {
     showError(String(err));
+    setTransientBanner("err", String(err), 4000);
   }
 });
 
@@ -801,69 +1051,76 @@ dbgResetBtn?.addEventListener("click", () => {
   pushDebugOverrides();
 });
 
-presetSelect.addEventListener("change", async () => {
-  if (!invoke) return;
-  try {
-    renderStatus(await invoke("set_preset", { preset: presetSelect.value }));
-  } catch (err) {
-    showError(String(err));
-  }
+presetSelect.addEventListener("change", () => {
+  saveSettingsPatch({ preset: presetSelect.value }, ["preset"], "Preset saved");
 });
 
-deadzoneRange.addEventListener("input", async () => {
+deadzoneRange.addEventListener("input", () => {
+  const val = Number(deadzoneRange.value);
+  dirtyFields.add("deadzone");
+  deadzoneVal.textContent = `${Math.round(val * 100)}%`;
+  updateDirtyUi();
+});
+deadzoneRange.addEventListener("change", () => {
   const val = Number(deadzoneRange.value);
   deadzoneVal.textContent = `${Math.round(val * 100)}%`;
-  if (!invoke) return;
-  try {
-    renderStatus(await invoke("set_deadzone", { deadzone: val }));
-  } catch (err) {
-    showError(String(err));
-  }
+  saveSettingsPatch({ deadzone: val }, ["deadzone"], "Deadzone saved");
 });
 
-targetModeSelect.addEventListener("change", async () => {
-  if (!invoke) return;
-  try {
-    renderStatus(await invoke("set_target_mode", { mode: targetModeSelect.value }));
-  } catch (err) {
-    showError(String(err));
-  }
+targetModeSelect.addEventListener("change", () => {
+  saveSettingsPatch(
+    { target_mode: targetModeSelect.value },
+    ["target_mode"],
+    "Controller layout saved"
+  );
 });
 
-async function pushGyroConfig() {
+function buildGyroPatch() {
   const sens = Number(gyroSensRange.value || 1.0);
   gyroSensVal.textContent = `${sens.toFixed(1)}x`;
-  if (!invoke) return;
-  try {
-    renderStatus(
-      await invoke("set_gyro_config", {
-        mode: gyroModeSelect.value,
-        activation: gyroActivationSelect.value,
-        sensitivity: sens,
-        invertX: gyroInvertX.checked,
-        invertY: gyroInvertY.checked,
-      })
-    );
-  } catch (err) {
-    showError(String(err));
-  }
+  return {
+    gyro_mode: gyroModeSelect.value,
+    gyro_activation: gyroActivationSelect.value,
+    gyro_sensitivity: sens,
+    gyro_invert_x: gyroInvertX.checked,
+    gyro_invert_y: gyroInvertY.checked,
+  };
 }
 
-gyroModeSelect.addEventListener("change", pushGyroConfig);
-gyroActivationSelect.addEventListener("change", pushGyroConfig);
-gyroSensRange.addEventListener("input", pushGyroConfig);
-gyroInvertX.addEventListener("change", pushGyroConfig);
-gyroInvertY.addEventListener("change", pushGyroConfig);
+const GYRO_KEYS = [
+  "gyro_mode",
+  "gyro_activation",
+  "gyro_sensitivity",
+  "gyro_invert_x",
+  "gyro_invert_y",
+];
+
+gyroModeSelect.addEventListener("change", () => {
+  saveSettingsPatch(buildGyroPatch(), GYRO_KEYS, "Gyro mode saved");
+});
+gyroActivationSelect.addEventListener("change", () => {
+  saveSettingsPatch(buildGyroPatch(), GYRO_KEYS, "Gyro activation saved");
+});
+gyroSensRange.addEventListener("input", () => {
+  const sens = Number(gyroSensRange.value || 1.0);
+  dirtyFields.add("gyro_sensitivity");
+  gyroSensVal.textContent = `${sens.toFixed(1)}x`;
+  updateDirtyUi();
+});
+gyroSensRange.addEventListener("change", () => {
+  saveSettingsPatch(buildGyroPatch(), GYRO_KEYS, "Gyro sensitivity saved");
+});
+gyroInvertX.addEventListener("change", () => {
+  saveSettingsPatch(buildGyroPatch(), GYRO_KEYS, "Gyro settings saved");
+});
+gyroInvertY.addEventListener("change", () => {
+  saveSettingsPatch(buildGyroPatch(), GYRO_KEYS, "Gyro settings saved");
+});
 
 for (const sel of paddleSelects) {
-  sel?.addEventListener("change", async () => {
-    if (!invoke) return;
-    try {
-      const bindings = paddleSelects.map((s) => s.value);
-      renderStatus(await invoke("set_paddle_bindings", { bindings }));
-    } catch (err) {
-      showError(String(err));
-    }
+  sel?.addEventListener("change", () => {
+    const bindings = paddleSelects.map((s) => s.value);
+    saveSettingsPatch({ paddle_bindings: bindings }, ["paddles"], "Paddle bindings saved");
   });
 }
 

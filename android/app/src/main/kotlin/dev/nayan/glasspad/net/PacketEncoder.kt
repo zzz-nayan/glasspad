@@ -3,6 +3,7 @@ package dev.nayan.glasspad.net
 import dev.nayan.glasspad.model.GamepadState
 import org.json.JSONObject
 import java.net.URI
+import java.net.URLDecoder
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
@@ -130,10 +131,38 @@ object PacketEncoder {
             }.toMap()
             val code = params["code"]?.filter { it.isDigit() } ?: return null
             if (code.length != 6) return null
-            val host = params["host"]?.takeIf { it.isNotBlank() }
+            val rawHost = params["host"]?.takeIf { it.isNotBlank() }
+            val host = rawHost?.let {
+                runCatching { URLDecoder.decode(it, "UTF-8") }.getOrDefault(it)
+            }?.takeIf { it.isNotBlank() }
             val port = params["port"]?.toIntOrNull()?.takeIf { it in 1..65535 }
             ParsedPairUri(host, port, code)
         }.getOrNull()
+    }
+
+    fun parseDiscoveryReply(msg: String, senderIp: String, viaUsb: Boolean): DiscoveredHost? {
+        val parts = msg.trim().split("|")
+        if (parts.size < 3 || parts[0] != "GLASSPAD") return null
+        val name = parts[1].ifBlank { senderIp }
+        val port = parts[2].toIntOrNull()?.takeIf { it in 1..65535 } ?: 5555
+        val secMode = when (parts.getOrNull(3)?.trim()?.lowercase()) {
+            "free", "open" -> HostSecurityMode.FREE
+            "encrypted", "enc" -> HostSecurityMode.ENCRYPTED
+            else -> HostSecurityMode.UNKNOWN
+        }
+        return DiscoveredHost(
+            name = name,
+            ip = senderIp,
+            port = port,
+            viaUsb = viaUsb,
+            securityMode = secMode,
+        )
+    }
+
+    fun optCleanString(json: JSONObject, key: String): String? {
+        if (json.isNull(key)) return null
+        val raw = json.optString(key, "").trim()
+        return raw.takeIf { it.isNotEmpty() && !it.equals("null", ignoreCase = true) }
     }
 
     fun encodeInput(state: GamepadState, sequence: Int, out: ByteArray) {

@@ -137,11 +137,11 @@ pub enum AuthControlMsg {
     AuthChallenge {
         mode: String,
         status: String,
-        #[serde(default)]
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         server_nonce_hex: Option<String>,
-        #[serde(default)]
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         server_proof_hex: Option<String>,
-        #[serde(default)]
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         reason: Option<String>,
     },
     AuthVerify {
@@ -151,13 +151,13 @@ pub enum AuthControlMsg {
     AuthResult {
         status: String,
         mode: String,
-        #[serde(default)]
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         session_id: Option<u32>,
-        #[serde(default)]
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         duration_label: Option<String>,
-        #[serde(default)]
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         expires_at_unix: Option<u64>,
-        #[serde(default)]
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         reason: Option<String>,
     },
     PairInit {
@@ -181,13 +181,13 @@ pub enum AuthControlMsg {
     PairResult {
         pair_id: String,
         status: String,
-        #[serde(default)]
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         session_id: Option<u32>,
-        #[serde(default)]
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         duration_label: Option<String>,
-        #[serde(default)]
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         expires_at_unix: Option<u64>,
-        #[serde(default)]
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         reason: Option<String>,
     },
 }
@@ -544,5 +544,28 @@ mod tests {
                 y: 470,
             }))
         );
+    }
+
+    #[test]
+    fn auth_frame_omits_null_optionals_and_parses_null_compatibly() {
+        let msg = AuthControlMsg::AuthResult {
+            status: "ok".to_string(),
+            mode: "free".to_string(),
+            session_id: None,
+            duration_label: None,
+            expires_at_unix: None,
+            reason: None,
+        };
+        let frame = encode_auth_frame(&msg).expect("encode");
+        let json_str = std::str::from_utf8(&frame[6..]).expect("utf8");
+        assert!(!json_str.contains("null"), "unexpected null in {json_str}");
+        assert_eq!(parse_auth_frame(&frame), Ok(msg.clone()));
+
+        // Legacy payload with explicit nulls must still decode
+        let legacy = br#"{"type":"auth_result","status":"ok","mode":"free","reason":null}"#;
+        let mut legacy_frame = vec![EXT_MAGIC[0], EXT_MAGIC[1], EXT_VERSION, EXT_KIND_AUTH];
+        legacy_frame.extend_from_slice(&(legacy.len() as u16).to_le_bytes());
+        legacy_frame.extend_from_slice(legacy);
+        assert_eq!(parse_auth_frame(&legacy_frame), Ok(msg));
     }
 }

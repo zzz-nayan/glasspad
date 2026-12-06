@@ -32,26 +32,65 @@ pub fn spawn_discovery_responder(
     game_port: u16,
     running: Arc<AtomicBool>,
 ) -> io::Result<(u16, JoinHandle<()>)> {
+    spawn_discovery_responder_internal(discovery_port, game_port, running, None)
+}
+
+/// Spawns a UDP discovery responder that dynamically advertises `free` or `encrypted`
+/// security mode (`GLASSPAD|<host_name>|<game_port>|<mode>`).
+pub fn spawn_discovery_responder_with_mode(
+    discovery_port: u16,
+    game_port: u16,
+    running: Arc<AtomicBool>,
+    encrypted_mode: Arc<AtomicBool>,
+) -> io::Result<(u16, JoinHandle<()>)> {
+    spawn_discovery_responder_internal(discovery_port, game_port, running, Some(encrypted_mode))
+}
+
+fn is_transient_udp_recv_error(err: &io::Error) -> bool {
+    matches!(
+        err.kind(),
+        io::ErrorKind::WouldBlock
+            | io::ErrorKind::TimedOut
+            | io::ErrorKind::ConnectionReset
+            | io::ErrorKind::ConnectionAborted
+            | io::ErrorKind::ConnectionRefused
+            | io::ErrorKind::Interrupted
+    )
+}
+
+fn spawn_discovery_responder_internal(
+    discovery_port: u16,
+    game_port: u16,
+    running: Arc<AtomicBool>,
+    encrypted_mode: Option<Arc<AtomicBool>>,
+) -> io::Result<(u16, JoinHandle<()>)> {
     let socket = UdpSocket::bind(("0.0.0.0", discovery_port))?;
     socket.set_read_timeout(Some(Duration::from_millis(100)))?;
     let bound_port = socket.local_addr()?.port();
-    let reply = format!("GLASSPAD|{}|{}", host_display_name(), game_port);
+    let host_name = host_display_name();
 
     let handle = thread::spawn(move || {
         let mut buf = [0u8; 64];
         while running.load(Ordering::Relaxed) {
             match socket.recv_from(&mut buf) {
                 Ok((len, src)) => {
-                    if &buf[..len] == DISCOVERY_QUERY {
+                    let payload = buf[..len].trim_ascii();
+                    if payload == DISCOVERY_QUERY {
+                        let reply = match &encrypted_mode {
+                            Some(flag) => {
+                                let mode = if flag.load(Ordering::Relaxed) {
+                                    "encrypted"
+                                } else {
+                                    "free"
+                                };
+                                format!("GLASSPAD|{host_name}|{game_port}|{mode}")
+                            }
+                            None => format!("GLASSPAD|{host_name}|{game_port}"),
+                        };
                         let _ = socket.send_to(reply.as_bytes(), src);
                     }
                 }
-                Err(e)
-                    if e.kind() == io::ErrorKind::WouldBlock
-                        || e.kind() == io::ErrorKind::TimedOut =>
-                {
-                    continue;
-                }
+                Err(e) if is_transient_udp_recv_error(&e) => continue,
                 Err(_) => break,
             }
         }
@@ -81,6 +120,41 @@ mod tests {
         let text = std::str::from_utf8(&buf[..n]).expect("utf8");
         assert!(text.starts_with("GLASSPAD|"));
         assert!(text.ends_with("|5555"));
+
+        running.store(false, Ordering::Relaxed);
+        let _ = handle.join();
+    }
+
+    #[test]
+    fn discovery_responder_with_mode_advertises_free_and_encrypted_live() {
+        let running = Arc::new(AtomicBool::new(true));
+        let encrypted = Arc::new(AtomicBool::new(false));
+        let (disc_port, handle) = spawn_discovery_responder_with_mode(
+            0,
+            5555,
+            Arc::clone(&running),
+            Arc::clone(&encrypted),
+        )
+        .expect("bind discovery");
+
+        let client = UdpSocket::bind("127.0.0.1:0").expect("bind client");
+        client.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+
+        let mut buf = [0u8; 128];
+        client
+            .send_to(DISCOVERY_QUERY, ("127.0.0.1", disc_port))
+            .unwrap();
+        let (n, _) = client.recv_from(&mut buf).unwrap();
+        let text_free = std::str::from_utf8(&buf[..n]).unwrap();
+        assert!(text_free.ends_with("|5555|free"), "got {text_free}");
+
+        encrypted.store(true, Ordering::Relaxed);
+        client
+            .send_to(DISCOVERY_QUERY, ("127.0.0.1", disc_port))
+            .unwrap();
+        let (n, _) = client.recv_from(&mut buf).unwrap();
+        let text_enc = std::str::from_utf8(&buf[..n]).unwrap();
+        assert!(text_enc.ends_with("|5555|encrypted"), "got {text_enc}");
 
         running.store(false, Ordering::Relaxed);
         let _ = handle.join();

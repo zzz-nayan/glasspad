@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Glasspad Setup",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "identifier": "dev.nayan.glasspad.setup",
   "build": {
     "frontendDist": "ui"
@@ -11,8 +11,8 @@
     "windows": [
       {
         "title": "Glasspad Setup",
-        "width": 540,
-        "height": 580,
+        "width": 440,
+        "height": 372,
         "resizable": false,
         "decorations": false,
         "center": true

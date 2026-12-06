@@ -133,7 +133,7 @@ fun GlasspadApp(session: ControllerSession) {
                                 MainTab.HOME -> HomeScreen(
                                     session = session,
                                     onLaunchController = {
-                                        if (!session.isConnected) {
+                                        if (!session.isConnected && !session.isConnecting) {
                                             session.connect()
                                         }
                                         controllerEditMode = false
@@ -144,7 +144,7 @@ fun GlasspadApp(session: ControllerSession) {
                                 MainTab.LAYOUTS -> LayoutsScreen(
                                     session = session,
                                     onOpenLayout = {
-                                        if (!session.isConnected) {
+                                        if (!session.isConnected && !session.isConnecting) {
                                             session.connect()
                                         }
                                         controllerEditMode = false

@@ -54,6 +54,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import dev.nayan.glasspad.net.ControllerSession
 import dev.nayan.glasspad.net.DiscoveredHost
+import dev.nayan.glasspad.net.HostSecurityMode
 import dev.nayan.glasspad.net.LanDiscovery
 import dev.nayan.glasspad.net.TransportMode
 import dev.nayan.glasspad.ui.components.QrScannerDialog
@@ -73,6 +74,8 @@ fun HomeScreen(
 ) {
     var discovered by remember { mutableStateOf<List<DiscoveredHost>>(emptyList()) }
     var scanning by remember { mutableStateOf(false) }
+    var userEditedHost by remember { mutableStateOf(false) }
+    var portText by remember { mutableStateOf(session.port.toString()) }
     var pairCodeInput by remember { mutableStateOf("") }
     var showManualPairDialog by remember { mutableStateOf(false) }
     var showQrScanner by remember { mutableStateOf(false) }
@@ -80,21 +83,52 @@ fun HomeScreen(
     val context = LocalContext.current
     var usbTetherActive by remember { mutableStateOf(LanDiscovery.hasActiveUsbNetwork()) }
 
+    LaunchedEffect(session.port) {
+        val target = session.port.toString()
+        if (portText.toIntOrNull() != session.port) {
+            portText = target
+        }
+    }
+
+    LaunchedEffect(session.isConnected) {
+        if (session.isConnected) {
+            showManualPairDialog = false
+            showQrScanner = false
+        }
+    }
+
     fun scanLan() {
         scanning = true
         usbTetherActive = LanDiscovery.hasActiveUsbNetwork()
-        LanDiscovery.scan { hosts ->
+        val probeIp = session.host.trim().takeIf { it.isNotEmpty() && it != "192.168.1.39" }
+        LanDiscovery.scan(unicastHost = probeIp) { hosts ->
             discovered = hosts
             val usbMatch = hosts.firstOrNull { it.viaUsb }
             session.usbWiredIp = usbMatch?.ip
+            val wifiHosts = hosts.filter { !it.viaUsb }
+            val currentMatch = hosts.firstOrNull { it.ip == session.host.trim() }
+
             if (usbMatch != null && session.transportMode == TransportMode.TCP_ADB) {
                 session.port = usbMatch.port
                 session.connectedHostLabel = usbMatch.name
-            } else if (hosts.size == 1 && session.connectedHostLabel == null) {
-                session.connectedHostLabel = hosts.first().name
-                session.host = hosts.first().ip
-                session.port = hosts.first().port
-                session.persistSettings()
+                session.hostSecurityMode = usbMatch.securityMode
+            } else if (currentMatch != null) {
+                session.connectedHostLabel = currentMatch.name
+                session.hostSecurityMode = currentMatch.securityMode
+                if (!session.isConnected && !session.isConnecting) {
+                    session.port = currentMatch.port
+                }
+            } else if (!userEditedHost && !session.isConnected && !session.isConnecting) {
+                val autoPick = wifiHosts.singleOrNull() ?: hosts.singleOrNull()
+                if (autoPick != null &&
+                    (session.host.isBlank() || session.host == "192.168.1.39" || session.connectedHostLabel == null)
+                ) {
+                    session.connectedHostLabel = autoPick.name
+                    session.host = autoPick.ip
+                    session.port = autoPick.port
+                    session.hostSecurityMode = autoPick.securityMode
+                    session.persistSettings()
+                }
             }
             scanning = false
         }
@@ -269,9 +303,11 @@ fun HomeScreen(
                                             },
                                         )
                                         .clickable {
+                                            userEditedHost = false
                                             session.host = item.ip
                                             session.port = item.port
                                             session.connectedHostLabel = item.name
+                                            session.hostSecurityMode = item.securityMode
                                             session.persistSettings()
                                         }
                                         .padding(horizontal = 12.dp, vertical = 7.dp),
@@ -284,8 +320,13 @@ fun HomeScreen(
                                             .clip(CircleShape)
                                             .background(if (isSelected) GlasspadColors.SignalOrange else GlasspadColors.TextMuted),
                                     )
+                                    val modeTag = when (item.securityMode) {
+                                        HostSecurityMode.FREE -> " • FREE"
+                                        HostSecurityMode.ENCRYPTED -> " • ENC"
+                                        HostSecurityMode.UNKNOWN -> ""
+                                    }
                                     Text(
-                                        text = "${item.name} • ${item.ip}",
+                                        text = "${item.name} • ${item.ip}$modeTag",
                                         color = if (isSelected) GlasspadColors.LeatherInk else GlasspadColors.TextPrimary,
                                         fontFamily = FontFamily.Monospace,
                                         fontSize = 11.sp,
@@ -303,14 +344,24 @@ fun HomeScreen(
                         MonospaceField(
                             label = "HOST IP",
                             value = session.host,
-                            onValueChange = { session.host = it },
+                            onValueChange = { next ->
+                                userEditedHost = true
+                                session.updateHostInput(next)
+                                val matched = discovered.firstOrNull { it.ip == next.trim() }
+                                if (matched != null) {
+                                    session.connectedHostLabel = matched.name
+                                    session.hostSecurityMode = matched.securityMode
+                                }
+                            },
                             modifier = Modifier.weight(1.7f),
                         )
                         MonospaceField(
                             label = "PORT",
-                            value = session.port.toString(),
+                            value = portText,
                             onValueChange = { raw ->
-                                raw.toIntOrNull()?.takeIf { it in 1..65535 }?.let { session.port = it }
+                                val filtered = raw.filter { it.isDigit() }.take(5)
+                                portText = filtered
+                                filtered.toIntOrNull()?.takeIf { it in 1..65535 }?.let { session.port = it }
                             },
                             modifier = Modifier.weight(0.9f),
                         )
@@ -390,42 +441,77 @@ fun HomeScreen(
                     )
                 }
 
-                // Simple pair + connect / disconnect pills
+                // Connection mode status / pairing actions + connect / disconnect pill
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     if (!session.isConnected) {
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(38.dp)
-                                    .glassSurface(CircleShape)
-                                    .clickable { showQrScanner = true },
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                QrCodeVectorIcon(color = GlasspadColors.SignalOrange, size = 18.dp)
-                            }
-                            Row(
-                                modifier = Modifier
-                                    .glassSurface(pillShape)
-                                    .clickable {
-                                        pairCodeInput = ""
-                                        showManualPairDialog = true
+                        when (session.hostSecurityMode) {
+                            HostSecurityMode.ENCRYPTED -> {
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(38.dp)
+                                            .glassSurface(CircleShape)
+                                            .clickable { showQrScanner = true },
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        QrCodeVectorIcon(color = GlasspadColors.SignalOrange, size = 18.dp)
                                     }
-                                    .padding(horizontal = 14.dp, vertical = 9.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .glassSurface(pillShape)
+                                            .clickable {
+                                                pairCodeInput = ""
+                                                showManualPairDialog = true
+                                            }
+                                            .padding(horizontal = 14.dp, vertical = 9.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text(
+                                            text = "PAIR CODE",
+                                            color = GlasspadColors.TextMuted,
+                                            fontFamily = FontFamily.Monospace,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                        )
+                                    }
+                                }
+                            }
+                            HostSecurityMode.FREE -> {
+                                Row(
+                                    modifier = Modifier
+                                        .glassSurface(pillShape)
+                                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(6.dp)
+                                            .clip(CircleShape)
+                                            .background(GlasspadColors.SignalOrange),
+                                    )
+                                    Text(
+                                        text = "FREE • NO CODE NEEDED",
+                                        color = GlasspadColors.TextMuted,
+                                        fontFamily = FontFamily.Monospace,
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                }
+                            }
+                            HostSecurityMode.UNKNOWN -> {
                                 Text(
-                                    text = "PAIR CODE",
-                                    color = GlasspadColors.TextMuted,
+                                    text = "OPEN OR ENCRYPTED",
+                                    color = GlasspadColors.TextSubtle,
                                     fontFamily = FontFamily.Monospace,
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 10.sp,
                                 )
                             }
                         }

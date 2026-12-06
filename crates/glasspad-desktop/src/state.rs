@@ -1,17 +1,21 @@
 use std::fs;
-use std::path::PathBuf;
+use std::io;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Arc, Mutex};
 
 use glasspad_core::backend::mock::MockBackend;
 use glasspad_core::backend::vigem::VigemBackend;
 use glasspad_core::{
-    create_backend, detect_lan_ipv4, parse_duration_str, BackendFactory, CanonicalButton,
-    CanonicalState, CoreEngine, FeedbackEvent, GyroActivation, GyroAimMode, MappingProfile,
-    NetConfig, NetHandle, SecurityMode, SecuritySnapshot, TargetKind, TargetPolicy,
-    TrustDuration, TrustStore,
+    create_backend, detect_lan_ipv4, now_unix_secs, parse_duration_str, BackendFactory,
+    CanonicalButton, CanonicalState, CoreEngine, EngineError, FeedbackEvent, GyroActivation,
+    GyroAimMode, MappingProfile, NetConfig, NetHandle, PairingManager, SecurityMode,
+    SecuritySnapshot, TargetKind, TargetPolicy, TrustDuration, TrustStore,
 };
 use serde::{Deserialize, Serialize};
+
+const MIN_LISTEN_PORT: u16 = 1024;
+const DEFAULT_LISTEN_PORT: u16 = 5555;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct PersistedSettings {
@@ -63,7 +67,7 @@ fn default_paddle_bindings() -> [String; 4] {
 impl Default for PersistedSettings {
     fn default() -> Self {
         Self {
-            port: 5555,
+            port: DEFAULT_LISTEN_PORT,
             force_xbox: false,
             target_mode: default_target_mode(),
             preset: "default".to_string(),
@@ -84,8 +88,8 @@ fn settings_path() -> Option<PathBuf> {
         .map(|base| PathBuf::from(base).join("Glasspad").join("settings.json"))
 }
 
-fn load_settings() -> PersistedSettings {
-    let Some(path) = settings_path() else {
+fn load_settings_from(path: Option<&Path>) -> PersistedSettings {
+    let Some(path) = path else {
         return PersistedSettings::default();
     };
     fs::read_to_string(path)
@@ -95,7 +99,7 @@ fn load_settings() -> PersistedSettings {
 }
 
 fn save_settings(inner: &DesktopInner) {
-    let Some(path) = settings_path() else {
+    let Some(path) = inner.settings_path.as_ref() else {
         return;
     };
     if let Some(parent) = path.parent() {
@@ -119,6 +123,21 @@ fn save_settings(inner: &DesktopInner) {
     }
 }
 
+#[derive(Debug, Clone, Deserialize, Default)]
+pub struct SettingsUpdate {
+    pub port: Option<u16>,
+    pub target_mode: Option<String>,
+    pub preset: Option<String>,
+    pub deadzone: Option<f32>,
+    pub gyro_mode: Option<String>,
+    pub gyro_activation: Option<String>,
+    pub gyro_sensitivity: Option<f32>,
+    pub gyro_invert_x: Option<bool>,
+    pub gyro_invert_y: Option<bool>,
+    pub paddle_bindings: Option<[String; 4]>,
+    pub security_mode: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct DebugOverrides {
     pub simulate_connected: bool,
@@ -134,6 +153,8 @@ pub struct StatusPayload {
     pub debug_overrides: DebugOverrides,
     pub lan_ip: String,
     pub port: u16,
+    pub engine_running: bool,
+    pub port_conflict: bool,
     pub active_target: String,
     pub phone_layout: Option<String>,
     pub force_xbox: bool,
@@ -164,6 +185,9 @@ pub struct DesktopState {
 }
 
 struct DesktopInner {
+    settings_path: Option<PathBuf>,
+    trust_path: PathBuf,
+    force_mock_backend: bool,
     port: u16,
     force_xbox: bool,
     target_mode: String,
@@ -179,20 +203,42 @@ struct DesktopInner {
     debug_overrides: DebugOverrides,
     vigem_ready: bool,
     dry_run: bool,
+    port_conflict: bool,
     adb_active: bool,
     last_error: Option<String>,
+    fallback_pairing: PairingManager,
     engine: Option<CoreEngine>,
 }
 
 impl DesktopState {
     pub fn new() -> Self {
-        let saved = load_settings();
+        let state = Self::new_unstarted(settings_path(), TrustStore::default_path(), false);
+        let _ = state.start_engine();
+        state
+    }
+
+    fn new_unstarted(
+        settings_file: Option<PathBuf>,
+        trust_path: PathBuf,
+        force_mock_backend: bool,
+    ) -> Self {
+        let saved = load_settings_from(settings_file.as_deref());
+        let port = if saved.port >= MIN_LISTEN_PORT {
+            saved.port
+        } else {
+            DEFAULT_LISTEN_PORT
+        };
         let target_mode = if saved.force_xbox {
             "xbox".to_string()
         } else if matches!(saved.target_mode.as_str(), "auto" | "ds4" | "xbox") {
             saved.target_mode
         } else {
             "auto".to_string()
+        };
+        let preset = if matches!(saved.preset.as_str(), "default" | "nintendo-swap" | "fps-tight") {
+            saved.preset
+        } else {
+            "default".to_string()
         };
         let gyro_mode = if parse_gyro_mode(&saved.gyro_mode).is_ok() {
             saved.gyro_mode.trim().to_ascii_lowercase()
@@ -212,12 +258,15 @@ impl DesktopState {
                 default_paddle_bindings()[i].clone()
             }
         });
-        let state = Self {
+        Self {
             inner: Mutex::new(DesktopInner {
-                port: saved.port,
+                settings_path: settings_file,
+                trust_path,
+                force_mock_backend,
+                port,
                 force_xbox: target_mode == "xbox",
                 target_mode,
-                preset: saved.preset,
+                preset,
                 deadzone: saved.deadzone.clamp(0.0, 0.50),
                 gyro_mode,
                 gyro_activation,
@@ -229,61 +278,163 @@ impl DesktopState {
                 debug_overrides: DebugOverrides::default(),
                 vigem_ready: false,
                 dry_run: false,
+                port_conflict: false,
                 adb_active: false,
                 last_error: None,
+                fallback_pairing: PairingManager::new(),
                 engine: None,
             }),
-        };
-        let _ = state.start_engine();
-        state
+        }
     }
 
     pub fn start_engine(&self) -> Result<(), String> {
         let mut guard = self.inner.lock().map_err(|_| "state lock poisoned".to_string())?;
-        if let Some(mut old) = guard.engine.take() {
-            old.shutdown();
+        start_engine_locked(&mut guard)
+    }
+
+    pub fn retry_engine(&self) -> Result<StatusPayload, String> {
+        {
+            let mut guard = self.inner.lock().map_err(|_| "state lock poisoned".to_string())?;
+            let _ = start_engine_locked(&mut guard);
         }
+        Ok(self.status())
+    }
 
-        let profile = build_profile_from_inner(&guard);
-        let (initial_target, policy) = resolve_target_mode(&guard.target_mode);
-        let net_cfg = NetConfig::on_port(guard.port);
+    pub fn set_port(&self, port: u16) -> Result<StatusPayload, String> {
+        self.update_settings(SettingsUpdate {
+            port: Some(port),
+            ..Default::default()
+        })
+    }
 
-        if VigemBackend::probe_driver().is_ok() {
-            match CoreEngine::start_with_policy(net_cfg.clone(), initial_target, policy, profile.clone()) {
-                Ok(engine) => {
-                    guard.vigem_ready = true;
-                    guard.dry_run = false;
-                    guard.last_error = None;
-                    guard.engine = Some(engine);
-                    return Ok(());
+    pub fn update_settings(&self, update: SettingsUpdate) -> Result<StatusPayload, String> {
+        if let Some(port) = update.port {
+            validate_port(port)?;
+        }
+        let next_target_mode = match update.target_mode.as_deref() {
+            Some(mode) => Some(validate_target_mode(mode)?),
+            None => None,
+        };
+        let next_preset = match update.preset.as_deref() {
+            Some(preset) => Some(validate_preset(preset)?),
+            None => None,
+        };
+        let next_deadzone = match update.deadzone {
+            Some(dz) => {
+                if dz.is_nan() {
+                    return Err("deadzone must be a valid number".to_string());
                 }
-                Err(err) => {
-                    guard.last_error = Some(err.to_string());
+                Some(dz.clamp(0.0, 0.50))
+            }
+            None => None,
+        };
+        let next_gyro_mode = match update.gyro_mode.as_deref() {
+            Some(mode) => {
+                let _ = parse_gyro_mode(mode)?;
+                Some(mode.trim().to_ascii_lowercase())
+            }
+            None => None,
+        };
+        let next_gyro_activation = match update.gyro_activation.as_deref() {
+            Some(act) => {
+                let _ = parse_gyro_activation(act)?;
+                Some(act.trim().to_ascii_lowercase())
+            }
+            None => None,
+        };
+        let next_gyro_sens = match update.gyro_sensitivity {
+            Some(s) => {
+                if s.is_nan() {
+                    return Err("gyro sensitivity must be a valid number".to_string());
+                }
+                Some(s.clamp(0.2, 4.0))
+            }
+            None => None,
+        };
+        let next_paddles = match update.paddle_bindings {
+            Some(bindings) => {
+                for key in &bindings {
+                    let _ = parse_paddle_button(key)?;
+                }
+                Some(std::array::from_fn(|i| {
+                    bindings[i].trim().to_ascii_lowercase()
+                }))
+            }
+            None => None,
+        };
+        let next_security = match update.security_mode.as_deref() {
+            Some(mode) => Some(parse_security_mode(mode)?),
+            None => None,
+        };
+
+        {
+            let mut guard = self.inner.lock().map_err(|_| "state lock poisoned".to_string())?;
+            let prev_port = guard.port;
+            let prev_adb = guard.adb_active;
+
+            if let Some(mode) = next_target_mode {
+                guard.target_mode = mode.clone();
+                guard.force_xbox = mode == "xbox";
+                let (_, policy) = resolve_target_mode(&mode);
+                if let Some(engine) = guard.engine.as_ref() {
+                    engine.set_target_policy(policy);
                 }
             }
-        } else {
-            guard.last_error = Some("ViGEmBus driver not detected; running in dry-run monitor mode".to_string());
+            if let Some(preset) = next_preset {
+                guard.preset = preset;
+            }
+            if let Some(dz) = next_deadzone {
+                guard.deadzone = dz;
+            }
+            if let Some(gm) = next_gyro_mode {
+                guard.gyro_mode = gm;
+            }
+            if let Some(ga) = next_gyro_activation {
+                guard.gyro_activation = ga;
+            }
+            if let Some(gs) = next_gyro_sens {
+                guard.gyro_sensitivity = gs;
+            }
+            if let Some(ix) = update.gyro_invert_x {
+                guard.gyro_invert_x = ix;
+            }
+            if let Some(iy) = update.gyro_invert_y {
+                guard.gyro_invert_y = iy;
+            }
+            if let Some(paddles) = next_paddles {
+                guard.paddle_bindings = paddles;
+            }
+            if let Some(sec_mode) = next_security {
+                if let Some(engine) = guard.engine.as_ref() {
+                    engine.set_security_mode(sec_mode).map_err(|e| e.to_string())?;
+                } else {
+                    let mut store = TrustStore::load_or_default(&guard.trust_path);
+                    store.set_mode(sec_mode).map_err(|e| e.to_string())?;
+                }
+            }
+
+            apply_profile_locked(&guard);
+
+            let requested_port = update.port;
+            let next_port = requested_port.unwrap_or(prev_port);
+            let port_changed = next_port != prev_port;
+            let should_rebind = port_changed || (requested_port.is_some() && guard.engine.is_none());
+
+            if port_changed && prev_adb {
+                let spec = format!("tcp:{prev_port}");
+                let _ = Command::new("adb").args(["reverse", "--remove", &spec]).output();
+                guard.adb_active = false;
+            }
+
+            guard.port = next_port;
+            save_settings(&guard);
+
+            if should_rebind {
+                let _ = start_engine_locked(&mut guard);
+            }
         }
 
-        let (net, rx) = NetHandle::start(net_cfg).map_err(|e| e.to_string())?;
-        let mock_factory: BackendFactory = Arc::new(|kind, tx| {
-            let _ = create_backend; // keeps import symmetry if switched later
-            let _ = tx;
-            Ok(Box::new(MockBackend::new(kind)))
-        });
-        let engine = CoreEngine::start_with_factory_and_trust(
-            net,
-            rx,
-            Box::new(MockBackend::new(initial_target)),
-            Some(mock_factory),
-            policy,
-            profile,
-            TrustStore::default_path(),
-        );
-        guard.vigem_ready = false;
-        guard.dry_run = true;
-        guard.engine = Some(engine);
-        Ok(())
+        Ok(self.status())
     }
 
     pub fn set_force_xbox(&self, force: bool) -> Result<StatusPayload, String> {
@@ -291,45 +442,24 @@ impl DesktopState {
     }
 
     pub fn set_target_mode(&self, mode: &str) -> Result<StatusPayload, String> {
-        let normalized = mode.trim().to_ascii_lowercase();
-        if !matches!(normalized.as_str(), "auto" | "ds4" | "xbox") {
-            return Err(format!("unknown target mode `{mode}`"));
-        }
-        {
-            let mut guard = self.inner.lock().map_err(|_| "state lock poisoned".to_string())?;
-            guard.target_mode = normalized.clone();
-            guard.force_xbox = normalized == "xbox";
-            let (_, policy) = resolve_target_mode(&normalized);
-            if let Some(engine) = guard.engine.as_ref() {
-                engine.set_target_policy(policy);
-            }
-            save_settings(&guard);
-        }
-        Ok(self.status())
+        self.update_settings(SettingsUpdate {
+            target_mode: Some(mode.to_string()),
+            ..Default::default()
+        })
     }
 
     pub fn set_preset(&self, preset: &str) -> Result<StatusPayload, String> {
-        if !matches!(preset, "default" | "nintendo-swap" | "fps-tight") {
-            return Err(format!("unknown preset `{preset}`"));
-        }
-        {
-            let mut guard = self.inner.lock().map_err(|_| "state lock poisoned".to_string())?;
-            guard.preset = preset.to_string();
-            apply_profile_locked(&guard);
-            save_settings(&guard);
-        }
-        Ok(self.status())
+        self.update_settings(SettingsUpdate {
+            preset: Some(preset.to_string()),
+            ..Default::default()
+        })
     }
 
     pub fn set_deadzone(&self, deadzone: f32) -> Result<StatusPayload, String> {
-        let clamped = deadzone.clamp(0.0, 0.50);
-        {
-            let mut guard = self.inner.lock().map_err(|_| "state lock poisoned".to_string())?;
-            guard.deadzone = clamped;
-            apply_profile_locked(&guard);
-            save_settings(&guard);
-        }
-        Ok(self.status())
+        self.update_settings(SettingsUpdate {
+            deadzone: Some(deadzone),
+            ..Default::default()
+        })
     }
 
     pub fn set_gyro_config(
@@ -340,33 +470,21 @@ impl DesktopState {
         invert_x: bool,
         invert_y: bool,
     ) -> Result<StatusPayload, String> {
-        let _ = parse_gyro_mode(mode)?;
-        let _ = parse_gyro_activation(activation)?;
-        {
-            let mut guard = self.inner.lock().map_err(|_| "state lock poisoned".to_string())?;
-            guard.gyro_mode = mode.trim().to_ascii_lowercase();
-            guard.gyro_activation = activation.trim().to_ascii_lowercase();
-            guard.gyro_sensitivity = sensitivity.clamp(0.2, 4.0);
-            guard.gyro_invert_x = invert_x;
-            guard.gyro_invert_y = invert_y;
-            apply_profile_locked(&guard);
-            save_settings(&guard);
-        }
-        Ok(self.status())
+        self.update_settings(SettingsUpdate {
+            gyro_mode: Some(mode.to_string()),
+            gyro_activation: Some(activation.to_string()),
+            gyro_sensitivity: Some(sensitivity),
+            gyro_invert_x: Some(invert_x),
+            gyro_invert_y: Some(invert_y),
+            ..Default::default()
+        })
     }
 
     pub fn set_paddle_bindings(&self, bindings: [String; 4]) -> Result<StatusPayload, String> {
-        for key in &bindings {
-            let _ = parse_paddle_button(key)?;
-        }
-        let normalized = std::array::from_fn(|i| bindings[i].trim().to_ascii_lowercase());
-        {
-            let mut guard = self.inner.lock().map_err(|_| "state lock poisoned".to_string())?;
-            guard.paddle_bindings = normalized;
-            apply_profile_locked(&guard);
-            save_settings(&guard);
-        }
-        Ok(self.status())
+        self.update_settings(SettingsUpdate {
+            paddle_bindings: Some(bindings),
+            ..Default::default()
+        })
     }
 
     pub fn set_debug_overrides(&self, overrides: DebugOverrides) -> Result<StatusPayload, String> {
@@ -414,30 +532,29 @@ impl DesktopState {
     }
 
     pub fn set_security_mode(&self, mode: &str) -> Result<StatusPayload, String> {
-        let parsed = match mode.trim().to_ascii_lowercase().as_str() {
-            "free" => SecurityMode::Free,
-            "encrypted" => SecurityMode::Encrypted,
-            other => return Err(format!("unknown security mode `{other}`")),
-        };
+        let parsed = parse_security_mode(mode)?;
         {
             let guard = self.inner.lock().map_err(|_| "state lock poisoned".to_string())?;
-            let Some(engine) = guard.engine.as_ref() else {
-                return Err("engine is not running".to_string());
-            };
-            engine
-                .set_security_mode(parsed)
-                .map_err(|e| e.to_string())?;
+            if let Some(engine) = guard.engine.as_ref() {
+                engine
+                    .set_security_mode(parsed)
+                    .map_err(|e| e.to_string())?;
+            } else {
+                let mut store = TrustStore::load_or_default(&guard.trust_path);
+                store.set_mode(parsed).map_err(|e| e.to_string())?;
+            }
         }
         Ok(self.status())
     }
 
     pub fn rotate_pairing_code(&self) -> Result<StatusPayload, String> {
         {
-            let guard = self.inner.lock().map_err(|_| "state lock poisoned".to_string())?;
-            let Some(engine) = guard.engine.as_ref() else {
-                return Err("engine is not running".to_string());
-            };
-            engine.rotate_pairing_code();
+            let mut guard = self.inner.lock().map_err(|_| "state lock poisoned".to_string())?;
+            if let Some(engine) = guard.engine.as_ref() {
+                engine.rotate_pairing_code();
+            } else {
+                guard.fallback_pairing.rotate_code(now_unix_secs());
+            }
         }
         Ok(self.status())
     }
@@ -476,12 +593,16 @@ impl DesktopState {
     pub fn set_device_enabled(&self, device_id: &str, enabled: bool) -> Result<StatusPayload, String> {
         {
             let guard = self.inner.lock().map_err(|_| "state lock poisoned".to_string())?;
-            let Some(engine) = guard.engine.as_ref() else {
-                return Err("engine is not running".to_string());
-            };
-            engine
-                .set_device_enabled(device_id, enabled)
-                .map_err(|e| e.to_string())?;
+            if let Some(engine) = guard.engine.as_ref() {
+                engine
+                    .set_device_enabled(device_id, enabled)
+                    .map_err(|e| e.to_string())?;
+            } else {
+                let mut store = TrustStore::load_or_default(&guard.trust_path);
+                store
+                    .set_enabled(device_id, enabled)
+                    .map_err(|e| e.to_string())?;
+            }
         }
         Ok(self.status())
     }
@@ -496,12 +617,16 @@ impl DesktopState {
         let duration = resolve_duration_choice(choice, custom_value, custom_unit.as_deref())?;
         {
             let guard = self.inner.lock().map_err(|_| "state lock poisoned".to_string())?;
-            let Some(engine) = guard.engine.as_ref() else {
-                return Err("engine is not running".to_string());
-            };
-            engine
-                .set_device_duration(device_id, duration)
-                .map_err(|e| e.to_string())?;
+            if let Some(engine) = guard.engine.as_ref() {
+                engine
+                    .set_device_duration(device_id, duration)
+                    .map_err(|e| e.to_string())?;
+            } else {
+                let mut store = TrustStore::load_or_default(&guard.trust_path);
+                store
+                    .set_duration(device_id, duration, now_unix_secs())
+                    .map_err(|e| e.to_string())?;
+            }
         }
         Ok(self.status())
     }
@@ -509,10 +634,12 @@ impl DesktopState {
     pub fn revoke_device(&self, device_id: &str) -> Result<StatusPayload, String> {
         {
             let guard = self.inner.lock().map_err(|_| "state lock poisoned".to_string())?;
-            let Some(engine) = guard.engine.as_ref() else {
-                return Err("engine is not running".to_string());
-            };
-            engine.revoke_device(device_id).map_err(|e| e.to_string())?;
+            if let Some(engine) = guard.engine.as_ref() {
+                engine.revoke_device(device_id).map_err(|e| e.to_string())?;
+            } else {
+                let mut store = TrustStore::load_or_default(&guard.trust_path);
+                store.revoke(device_id).map_err(|e| e.to_string())?;
+            }
         }
         Ok(self.status())
     }
@@ -554,12 +681,14 @@ impl DesktopState {
             connected_device_name: None,
         };
 
-        let Ok(guard) = self.inner.lock() else {
+        let Ok(mut guard) = self.inner.lock() else {
             return StatusPayload {
                 debug_build: cfg!(debug_assertions),
                 debug_overrides: DebugOverrides::default(),
                 lan_ip,
-                port: 5555,
+                port: DEFAULT_LISTEN_PORT,
+                engine_running: false,
+                port_conflict: false,
                 active_target: TargetKind::DualShock4.display_name().to_string(),
                 phone_layout: None,
                 force_xbox: false,
@@ -587,11 +716,12 @@ impl DesktopState {
         };
 
         let snap = guard.engine.as_ref().map(|e| e.snapshot());
-        let sec = guard
-            .engine
-            .as_ref()
-            .map(|e| e.security_snapshot())
-            .unwrap_or(empty_sec);
+        let engine_running = snap.is_some();
+        let sec = match guard.engine.as_ref() {
+            Some(e) => e.security_snapshot(),
+            None => fallback_security_snapshot(&mut guard, &lan_ip),
+        };
+        let (fallback_target, _) = resolve_target_mode(&guard.target_mode);
 
         #[cfg_attr(not(debug_assertions), allow(unused_mut))]
         let mut payload = match snap {
@@ -600,6 +730,8 @@ impl DesktopState {
                 debug_overrides: active_debug_overrides(&guard),
                 lan_ip,
                 port: guard.port,
+                engine_running,
+                port_conflict: guard.port_conflict,
                 active_target: s.target.display_name().to_string(),
                 phone_layout: s.client_target_hint.map(|t| t.display_name().to_string()),
                 force_xbox: guard.force_xbox,
@@ -629,7 +761,9 @@ impl DesktopState {
                 debug_overrides: active_debug_overrides(&guard),
                 lan_ip,
                 port: guard.port,
-                active_target: TargetKind::DualShock4.display_name().to_string(),
+                engine_running,
+                port_conflict: guard.port_conflict,
+                active_target: fallback_target.display_name().to_string(),
                 phone_layout: None,
                 force_xbox: guard.force_xbox,
                 target_mode: guard.target_mode.clone(),
@@ -674,6 +808,170 @@ impl DesktopState {
                 guard.adb_active = false;
             }
         }
+    }
+}
+
+fn start_engine_locked(guard: &mut DesktopInner) -> Result<(), String> {
+    if let Some(mut old) = guard.engine.take() {
+        old.shutdown();
+    }
+    if let Err(err) = validate_port(guard.port) {
+        guard.vigem_ready = false;
+        guard.dry_run = false;
+        guard.port_conflict = false;
+        guard.last_error = Some(err.clone());
+        return Err(err);
+    }
+
+    let profile = build_profile_from_inner(guard);
+    let (initial_target, policy) = resolve_target_mode(&guard.target_mode);
+    let net_cfg = NetConfig::on_port(guard.port);
+
+    let mut fallback_notice = None;
+    if !guard.force_mock_backend && VigemBackend::probe_driver().is_ok() {
+        match CoreEngine::start_with_policy_and_trust_path(
+            net_cfg.clone(),
+            initial_target,
+            policy,
+            profile.clone(),
+            guard.trust_path.clone(),
+        ) {
+            Ok(engine) => {
+                guard.vigem_ready = true;
+                guard.dry_run = false;
+                guard.port_conflict = false;
+                guard.last_error = None;
+                guard.engine = Some(engine);
+                return Ok(());
+            }
+            Err(EngineError::Net(io_err)) => {
+                let (conflict, msg) = format_net_bind_error(guard.port, &io_err);
+                guard.vigem_ready = true;
+                guard.dry_run = false;
+                guard.port_conflict = conflict;
+                guard.last_error = Some(msg.clone());
+                return Err(msg);
+            }
+            Err(err) => {
+                fallback_notice = Some(err.to_string());
+            }
+        }
+    } else if !guard.force_mock_backend {
+        fallback_notice = Some("ViGEmBus driver not detected; running in dry-run monitor mode".to_string());
+    }
+
+    let (net, rx) = match NetHandle::start(net_cfg) {
+        Ok(pair) => pair,
+        Err(io_err) => {
+            let (conflict, msg) = format_net_bind_error(guard.port, &io_err);
+            guard.vigem_ready = false;
+            guard.dry_run = false;
+            guard.port_conflict = conflict;
+            guard.last_error = Some(msg.clone());
+            return Err(msg);
+        }
+    };
+    let mock_factory: BackendFactory = Arc::new(|kind, tx| {
+        let _ = create_backend;
+        let _ = tx;
+        Ok(Box::new(MockBackend::new(kind)))
+    });
+    let engine = CoreEngine::start_with_factory_and_trust(
+        net,
+        rx,
+        Box::new(MockBackend::new(initial_target)),
+        Some(mock_factory),
+        policy,
+        profile,
+        guard.trust_path.clone(),
+    );
+    guard.vigem_ready = false;
+    guard.dry_run = true;
+    guard.port_conflict = false;
+    guard.last_error = fallback_notice;
+    guard.engine = Some(engine);
+    Ok(())
+}
+
+fn fallback_security_snapshot(guard: &mut DesktopInner, lan_ip: &str) -> SecuritySnapshot {
+    let now = now_unix_secs();
+    let store = TrustStore::load_or_default(&guard.trust_path);
+    guard.fallback_pairing.ensure_fresh_code(now);
+    guard.fallback_pairing.prune(now);
+    let mode = store.mode();
+    let pairing_code = guard.fallback_pairing.code().to_string();
+    let code_expires_in_secs = guard.fallback_pairing.code_expires_in_secs(now);
+    let pair_uri = guard.fallback_pairing.pair_uri(Some(lan_ip), guard.port);
+    let qr_svg = guard.fallback_pairing.qr_svg(Some(lan_ip), guard.port);
+    let trusted_devices = store.list_public(now, &[]);
+    SecuritySnapshot {
+        mode,
+        pairing_code,
+        code_expires_in_secs,
+        pair_uri,
+        qr_svg,
+        pending_approvals: Vec::new(),
+        trusted_devices,
+        connected_device_id: None,
+        connected_device_name: None,
+    }
+}
+
+fn validate_port(port: u16) -> Result<(), String> {
+    if port < MIN_LISTEN_PORT {
+        return Err(format!(
+            "Listen port {port} is reserved; choose a port between {MIN_LISTEN_PORT} and 65535."
+        ));
+    }
+    Ok(())
+}
+
+fn validate_target_mode(raw: &str) -> Result<String, String> {
+    let normalized = raw.trim().to_ascii_lowercase();
+    if matches!(normalized.as_str(), "auto" | "ds4" | "xbox") {
+        Ok(normalized)
+    } else {
+        Err(format!("unknown target mode `{raw}`"))
+    }
+}
+
+fn validate_preset(raw: &str) -> Result<String, String> {
+    let normalized = raw.trim().to_ascii_lowercase();
+    if matches!(normalized.as_str(), "default" | "nintendo-swap" | "fps-tight") {
+        Ok(normalized)
+    } else {
+        Err(format!("unknown preset `{raw}`"))
+    }
+}
+
+fn parse_security_mode(raw: &str) -> Result<SecurityMode, String> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "free" => Ok(SecurityMode::Free),
+        "encrypted" => Ok(SecurityMode::Encrypted),
+        other => Err(format!("unknown security mode `{other}`")),
+    }
+}
+
+fn is_addr_in_use(err: &io::Error) -> bool {
+    let text = err.to_string().to_ascii_lowercase();
+    err.kind() == io::ErrorKind::AddrInUse
+        || err.raw_os_error() == Some(10048)
+        || err.raw_os_error() == Some(98)
+        || text.contains("10048")
+        || text.contains("only one usage of each socket address")
+        || text.contains("address already in use")
+}
+
+fn format_net_bind_error(port: u16, err: &io::Error) -> (bool, String) {
+    if is_addr_in_use(err) {
+        (
+            true,
+            format!(
+                "Port {port} is already in use by another process (such as Glasspad CLI or another Glasspad session). Switch the listen port in Settings or close the other process, then reconnect."
+            ),
+        )
+    } else {
+        (false, format!("Network startup failed on port {port}: {err}"))
     }
 }
 
@@ -867,5 +1165,141 @@ fn apply_debug_overrides(payload: &mut StatusPayload, ov: &DebugOverrides) {
         if payload.lightbar.is_none() {
             payload.lightbar = Some([64, 156, 255]);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::UdpSocket;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "glasspad_desktop_test_{tag}_{}_{}",
+            std::process::id(),
+            nanos
+        ));
+        let _ = fs::create_dir_all(&dir);
+        dir
+    }
+
+    fn find_free_port() -> u16 {
+        let sock = UdpSocket::bind("127.0.0.1:0").expect("bind ephemeral port");
+        let port = sock.local_addr().expect("local_addr").port();
+        drop(sock);
+        if port >= MIN_LISTEN_PORT {
+            port
+        } else {
+            25555
+        }
+    }
+
+    #[test]
+    fn port_conflict_reports_friendly_error_and_allows_settings_update_and_rebind() {
+        let dir = temp_dir("port_conflict");
+        let settings_file = dir.join("settings.json");
+        let trust_file = dir.join("trusted_devices.json");
+
+        // Hold a UDP port to simulate another process (e.g. glasspad CLI) occupying the listen port.
+        let blocker = UdpSocket::bind("0.0.0.0:0").expect("bind blocker");
+        let busy_port = blocker.local_addr().unwrap().port().max(MIN_LISTEN_PORT);
+        let _blocker_guard = if blocker.local_addr().unwrap().port() == busy_port {
+            Some(blocker)
+        } else {
+            drop(blocker);
+            Some(UdpSocket::bind(("0.0.0.0", busy_port)).expect("bind busy_port"))
+        };
+
+        let seed = PersistedSettings {
+            port: busy_port,
+            ..Default::default()
+        };
+        fs::write(&settings_file, serde_json::to_string(&seed).unwrap()).unwrap();
+
+        let state = DesktopState::new_unstarted(Some(settings_file.clone()), trust_file.clone(), true);
+        let start_res = state.start_engine();
+        assert!(start_res.is_err(), "expected port conflict error");
+
+        let st = state.status();
+        assert!(!st.engine_running);
+        assert!(st.port_conflict);
+        let err_msg = st.last_error.clone().unwrap_or_default();
+        assert!(
+            err_msg.contains(&busy_port.to_string()) && err_msg.contains("already in use"),
+            "unexpected error message: {err_msg}"
+        );
+
+        // Even while engine is stopped due to port conflict, security mode & mapping settings still save cleanly.
+        let st_sec = state.set_security_mode("encrypted").expect("set_security_mode should succeed without engine");
+        assert_eq!(st_sec.security.mode, SecurityMode::Encrypted);
+        assert!(!st_sec.security.pairing_code.is_empty());
+
+        let free_port = find_free_port();
+        let updated = state
+            .update_settings(SettingsUpdate {
+                port: Some(free_port),
+                target_mode: Some("xbox".to_string()),
+                preset: Some("fps-tight".to_string()),
+                deadzone: Some(0.14),
+                gyro_mode: Some("mouse".to_string()),
+                gyro_activation: Some("left_trigger".to_string()),
+                gyro_sensitivity: Some(2.2),
+                gyro_invert_x: Some(true),
+                gyro_invert_y: Some(false),
+                paddle_bindings: Some([
+                    "west".to_string(),
+                    "north".to_string(),
+                    "l1".to_string(),
+                    "r1".to_string(),
+                ]),
+                security_mode: Some("free".to_string()),
+            })
+            .expect("update_settings should rebind cleanly");
+
+        assert!(updated.engine_running);
+        assert!(!updated.port_conflict);
+        assert_eq!(updated.port, free_port);
+        assert_eq!(updated.target_mode, "xbox");
+        assert_eq!(updated.preset, "fps-tight");
+        assert!((updated.deadzone - 0.14).abs() < 0.001);
+        assert_eq!(updated.gyro_mode, "mouse");
+        assert_eq!(updated.gyro_activation, "left_trigger");
+        assert!((updated.gyro_sensitivity - 2.2).abs() < 0.001);
+        assert!(updated.gyro_invert_x);
+        assert!(!updated.gyro_invert_y);
+        assert_eq!(updated.paddle_bindings, ["west", "north", "l1", "r1"]);
+        assert_eq!(updated.security.mode, SecurityMode::Free);
+
+        // Reload from persisted files to verify persistence.
+        state.shutdown();
+        let reloaded = DesktopState::new_unstarted(Some(settings_file), trust_file, true);
+        let st2 = reloaded.status();
+        assert_eq!(st2.port, free_port);
+        assert_eq!(st2.target_mode, "xbox");
+        assert_eq!(st2.preset, "fps-tight");
+        assert_eq!(st2.gyro_mode, "mouse");
+
+        reloaded.shutdown();
+        drop(_blocker_guard);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rejects_reserved_port_without_mutating_state() {
+        let dir = temp_dir("bad_port");
+        let state = DesktopState::new_unstarted(
+            Some(dir.join("settings.json")),
+            dir.join("trusted_devices.json"),
+            true,
+        );
+        let err = state.set_port(80).unwrap_err();
+        assert!(err.contains("1024"));
+        assert_eq!(state.status().port, DEFAULT_LISTEN_PORT);
+        let _ = fs::remove_dir_all(&dir);
     }
 }

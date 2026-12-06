@@ -496,13 +496,33 @@ html, body {
 .err-banner {
   position: absolute;
   bottom: 8px;
+  max-width: calc(100% - 28px);
+  display: flex;
+  align-items: center;
+  gap: 10px;
   font-family: ui-monospace, Consolas, monospace;
   font-size: 11px;
   color: var(--danger);
-  background: rgba(24, 25, 28, 0.88);
-  border: 1px solid rgba(255, 123, 114, 0.35);
-  border-radius: 6px;
-  padding: 4px 10px;
+  background: rgba(24, 25, 28, 0.94);
+  border: 1px solid rgba(255, 123, 114, 0.38);
+  border-radius: 7px;
+  padding: 5px 10px;
+  z-index: 25;
+}
+
+.err-action-btn {
+  flex-shrink: 0;
+  background: rgba(255, 123, 114, 0.16);
+  color: #ffffff;
+  border: 1px solid rgba(255, 123, 114, 0.45);
+  border-radius: 5px;
+  padding: 2px 8px;
+  font-size: 10.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.err-action-btn:hover {
+  background: rgba(255, 123, 114, 0.28);
 }
 
 .active-pad-chip {
@@ -537,19 +557,23 @@ html, body {
 /* Popup Settings Sub-Window */
 .settings-modal-card {
   width: min(640px, 92%);
-  height: min(440px, 86%);
+  height: auto;
+  max-height: min(520px, calc(100vh - 56px));
+  min-height: 0;
+  overflow: hidden;
   background: rgba(28, 29, 33, 0.96);
   backdrop-filter: blur(16px);
   border: 1px solid rgba(255, 255, 255, 0.16);
   border-radius: 14px;
-  padding: 14px 18px 16px;
+  padding: 14px 18px 12px;
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 10px;
   box-shadow: 0 22px 60px rgba(0, 0, 0, 0.72);
 }
 
 .settings-modal-head {
+  flex-shrink: 0;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -560,6 +584,7 @@ html, body {
 
 .settings-tabs {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
 }
 
@@ -575,6 +600,11 @@ html, body {
   padding: 7px 12px;
   border-radius: 8px;
   cursor: pointer;
+}
+.settings-tab svg,
+.settings-tab .tab-badge,
+.win-btn svg {
+  pointer-events: none;
 }
 .settings-tab:hover {
   background: var(--glass-strong);
@@ -596,16 +626,109 @@ html, body {
   font-size: 10px;
 }
 
+.settings-status-banner {
+  flex-shrink: 0;
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 11px;
+  border-radius: 8px;
+  padding: 7px 10px;
+  line-height: 1.35;
+  border: 1px solid var(--glass-border);
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--text);
+}
+.settings-status-banner.err {
+  color: var(--danger);
+  background: rgba(255, 123, 114, 0.12);
+  border-color: rgba(255, 123, 114, 0.42);
+}
+.settings-status-banner.ok {
+  color: #7ee787;
+  background: rgba(63, 185, 80, 0.12);
+  border-color: rgba(63, 185, 80, 0.35);
+}
+.settings-status-banner.info {
+  color: #f2cc60;
+  background: rgba(210, 153, 34, 0.12);
+  border-color: rgba(210, 153, 34, 0.35);
+}
+
 .settings-body {
-  flex: 1;
+  flex: 1 1 auto;
+  min-height: 0;
   overflow-y: auto;
-  padding-right: 4px;
+  overflow-x: hidden;
+  padding-right: 6px;
+}
+.settings-body::-webkit-scrollbar {
+  width: 7px;
+}
+.settings-body::-webkit-scrollbar-track {
+  background: rgba(255, 255, 255, 0.03);
+  border-radius: 999px;
+}
+.settings-body::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.2);
+  border-radius: 999px;
+}
+.settings-body::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.35);
+}
+
+.settings-modal-foot {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-top: 8px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.settings-foot-hint {
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 11px;
+  color: var(--muted);
+}
+.settings-foot-hint.dirty {
+  color: var(--orange);
+}
+
+.port-status-pill {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  background: #141518;
+  border: 1px solid var(--glass-border);
+  border-radius: 999px;
+  padding: 4px 10px;
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 10.5px;
+  color: var(--muted);
+  flex-shrink: 0;
+}
+.port-status-pill.err {
+  border-color: rgba(255, 123, 114, 0.45);
+  color: var(--danger);
+}
+.port-status-pill.err .dot {
+  background: var(--danger);
+}
+.port-row {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
+}
+.port-endpoint-meta {
+  font-size: 11.5px;
+  color: var(--muted);
 }
 
 .tab-pane {
   display: flex;
   flex-direction: column;
   gap: 12px;
+  padding-bottom: 4px;
 }
 
 .glass-card {
@@ -671,6 +794,7 @@ html, body {
 /* Pairing Card */
 .pairing-card {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 20px;
 }
@@ -794,6 +918,7 @@ html, body {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: 12px;
 }
 .setting-title {
@@ -807,6 +932,9 @@ html, body {
 }
 
 /* Inputs & Buttons */
+input, select, textarea {
+  user-select: text;
+}
 .dark-input {
   background: #141518;
   color: var(--text);
@@ -814,9 +942,10 @@ html, body {
   border-radius: 6px;
   padding: 5px 8px;
   font-size: 11.5px;
+  user-select: text;
 }
 .num-input {
-  width: 68px;
+  width: 74px;
   font-family: ui-monospace, Consolas, monospace;
 }
 
@@ -844,6 +973,9 @@ html, body {
   border-color: var(--orange);
   color: #ffffff;
 }
+.btn-accent:hover {
+  filter: brightness(1.08);
+}
 .btn-danger {
   background: rgba(255, 123, 114, 0.1);
   border-color: rgba(255, 123, 114, 0.35);
@@ -858,10 +990,19 @@ body.settings-window #startup-splash {
   display: none !important;
 }
 
+body.settings-window .shell {
+  height: 100vh;
+  min-height: 0;
+  overflow: hidden;
+}
+
 body.settings-window #settings-modal {
   position: static;
   inset: auto;
-  flex: 1;
+  flex: 1 1 auto;
+  min-height: 0;
+  height: 100%;
+  overflow: hidden;
   background: transparent;
   backdrop-filter: none;
   display: flex;
@@ -871,20 +1012,15 @@ body.settings-window #settings-modal {
 body.settings-window .settings-modal-card {
   width: 100%;
   height: 100%;
+  max-height: 100%;
+  min-height: 0;
+  overflow: hidden;
   background: transparent;
   backdrop-filter: none;
   border: none;
   border-radius: 0;
   box-shadow: none;
-  padding: 10px 16px 14px;
-}
-
-body.settings-window .settings-modal-head {
-  -webkit-app-region: drag;
-}
-
-body.settings-window .settings-modal-head button {
-  -webkit-app-region: no-drag;
+  padding: 10px 16px 12px;
 }
 
 /* Approval Modal */
@@ -895,11 +1031,14 @@ body.settings-window .settings-modal-head button {
   backdrop-filter: blur(8px);
   display: grid;
   place-items: center;
+  padding: 16px;
   z-index: 40;
 }
 
 .modal-card {
   width: min(410px, 92%);
+  max-height: calc(100vh - 56px);
+  overflow-y: auto;
   background: #1c1d21;
   border: 1px solid rgba(255, 255, 255, 0.16);
   border-radius: 14px;
@@ -1043,6 +1182,7 @@ body.settings-window .settings-modal-head button {
 
 .inline-controls {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 10px;
 }
@@ -1063,7 +1203,7 @@ body.settings-window .settings-modal-head button {
 
 .paddle-grid {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(115px, 1fr));
   gap: 8px;
 }
 

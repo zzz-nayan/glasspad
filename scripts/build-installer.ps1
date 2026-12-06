@@ -10,6 +10,9 @@ $distDir = Join-Path $root "dist"
 New-Item -ItemType Directory -Force -Path $payloadDir | Out-Null
 New-Item -ItemType Directory -Force -Path $distDir | Out-Null
 
+Stop-Process -Name GlasspadSetup, glasspad-desktop, glasspad -ErrorAction SilentlyContinue
+Start-Sleep -Milliseconds 250
+
 Write-Host "1/4 Building release CLI (glasspad.exe)..." -ForegroundColor Cyan
 cargo build --release -p glasspad-cli --manifest-path (Join-Path $root "Cargo.toml")
 if ($LASTEXITCODE -ne 0) { throw "CLI release build failed" }

@@ -719,6 +719,12 @@ impl PairingManager {
         self.completed_outcomes
             .retain(|_, (_, ts)| now.saturating_sub(*ts) <= 120);
     }
+
+    pub fn clear_pending(&mut self) {
+        self.handshaking.clear();
+        self.pending_approvals.clear();
+        self.completed_outcomes.clear();
+    }
 }
 
 impl Default for PairingManager {

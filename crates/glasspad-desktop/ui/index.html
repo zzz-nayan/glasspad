@@ -57,7 +57,7 @@
             <div class="dropdown-menu">
               <div class="dropdown-row">
                 <span>Glasspad Desktop</span>
-                <span class="dropdown-meta">v1.0.0</span>
+                <span class="dropdown-meta">v1.1.0</span>
               </div>
               <button id="help-updates-btn" class="dropdown-item" type="button">
                 <span>Check for Updates</span>
@@ -458,7 +458,10 @@
         <span id="active-pad-name" class="active-pad-name">DualSense / DS4</span>
       </div>
 
-      <div id="err-banner" class="err-banner hidden"></div>
+      <div id="err-banner" class="err-banner hidden">
+        <span id="err-banner-text"></span>
+        <button id="err-switch-port-btn" class="err-action-btn hidden" type="button">Switch Port…</button>
+      </div>
     </main>
 
     <!-- Popup Settings Sub-Window -->
@@ -495,6 +498,8 @@
           </button>
         </div>
 
+        <div id="settings-status-banner" class="settings-status-banner hidden" role="status"></div>
+
         <div class="settings-body">
         <!-- Tab 1: Security & Pairing -->
         <div id="tab-security" class="tab-pane">
@@ -512,6 +517,30 @@
             <p id="mode-description" class="hint-line">
               Free mode accepts any controller client on your local network without pairing.
             </p>
+          </div>
+
+          <div class="glass-card network-card">
+            <div class="card-head">
+              <div>
+                <h3>Network &amp; Listen Port</h3>
+                <p class="card-sub">UDP/TCP port for Wi-Fi and USB ADB controller traffic (1024–65535).</p>
+              </div>
+              <div id="port-status-pill" class="port-status-pill">
+                <span id="port-status-dot" class="dot on"></span>
+                <span id="port-status-text">Listening</span>
+              </div>
+            </div>
+            <div class="setting-row port-row">
+              <div class="port-endpoint-meta">
+                <span>Listen Endpoint:</span>
+                <strong id="settings-endpoint-val" class="accent-mono">0.0.0.0:5555</strong>
+              </div>
+              <div class="inline-controls">
+                <input id="port-input" class="dark-input num-input" type="number" min="1024" max="65535" step="1" value="5555" />
+                <button id="apply-port-btn" class="btn-secondary" type="button">Apply &amp; Rebind</button>
+                <button id="retry-engine-btn" class="btn-secondary hidden" type="button">Retry</button>
+              </div>
+            </div>
           </div>
 
           <div id="pairing-panel" class="glass-card pairing-card hidden">
@@ -577,7 +606,7 @@
             </div>
           </div>
 
-          <div class="glass-card">
+          <div class="glass-card mapping-grid">
             <div class="setting-row">
               <div>
                 <div class="setting-title">Gyro Aiming Output</div>
@@ -640,6 +669,14 @@
                 <select id="paddle-4-select" class="dark-input"></select>
               </label>
             </div>
+          </div>
+        </div>
+        </div>
+
+        <div class="settings-modal-foot">
+          <span id="settings-dirty-hint" class="settings-foot-hint">All changes saved</span>
+          <div class="inline-controls">
+            <button id="save-settings-btn" class="btn-accent" type="button">Save Changes</button>
           </div>
         </div>
       </section>

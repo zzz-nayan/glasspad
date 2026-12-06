@@ -1,11 +1,29 @@
 use std::sync::Arc;
 use tauri::{AppHandle, Manager, State, WebviewUrl, WebviewWindowBuilder};
 
-use crate::state::{DebugOverrides, DesktopState, StatusPayload};
+use crate::state::{DebugOverrides, DesktopState, SettingsUpdate, StatusPayload};
 
 #[tauri::command]
 pub fn get_status(state: State<'_, Arc<DesktopState>>) -> StatusPayload {
     state.status()
+}
+
+#[tauri::command]
+pub fn update_settings(
+    state: State<'_, Arc<DesktopState>>,
+    settings: SettingsUpdate,
+) -> Result<StatusPayload, String> {
+    state.update_settings(settings)
+}
+
+#[tauri::command]
+pub fn set_port(state: State<'_, Arc<DesktopState>>, port: u16) -> Result<StatusPayload, String> {
+    state.set_port(port)
+}
+
+#[tauri::command]
+pub fn retry_engine(state: State<'_, Arc<DesktopState>>) -> Result<StatusPayload, String> {
+    state.retry_engine()
 }
 
 #[tauri::command]
@@ -125,6 +143,7 @@ pub async fn open_settings_window(app: AppHandle, tab: Option<String>) -> Result
     let tab_name = tab.unwrap_or_else(|| "security".to_string());
     if let Some(win) = app.get_webview_window("settings") {
         let _ = win.eval(&format!("window.switchSettingsTab?.({tab_name:?});"));
+        let _ = win.unminimize();
         win.show().map_err(|e| e.to_string())?;
         win.set_focus().map_err(|e| e.to_string())?;
         return Ok(());
@@ -133,7 +152,7 @@ pub async fn open_settings_window(app: AppHandle, tab: Option<String>) -> Result
     let url = format!("index.html?window=settings&tab={tab_name}");
     let win = WebviewWindowBuilder::new(&app, "settings", WebviewUrl::App(url.into()))
         .title("Glasspad Settings")
-        .inner_size(580.0, 440.0)
+        .inner_size(640.0, 520.0)
         .min_inner_size(460.0, 360.0)
         .decorations(false)
         .resizable(true)

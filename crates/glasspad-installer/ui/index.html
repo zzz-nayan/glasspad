@@ -10,7 +10,7 @@
   <div class="shell">
     <header class="top-header" data-tauri-drag-region>
       <div class="brand" data-tauri-drag-region>
-        <svg width="18" height="18" viewBox="0 0 1024 1024" fill="none">
+        <svg width="16" height="16" viewBox="0 0 1024 1024" fill="none">
           <path d="M 290,0 L 734,0 C 932,0 1024,92 1024,290 L 1024,734 C 1024,932 932,1024 734,1024 L 290,1024 C 92,1024 0,932 0,734 L 0,290 C 0,92 92,0 290,0 Z" fill="#202124" stroke="rgba(255,255,255,0.22)" stroke-width="24"/>
           <path d="M 328,298 L 696,298 C 800,298 866,378 868,486 C 872,602 846,718 766,718 C 694,718 670,612 614,612 L 410,612 C 354,612 330,718 258,718 C 178,718 152,602 156,486 C 158,378 224,298 328,298 Z" fill="#EBE6DB"/>
           <path d="M 299,384 L 325,384 Q 337,384 337,396 L 337,431 Q 337,435 341,435 L 376,435 Q 388,435 388,447 L 388,473 Q 388,485 376,485 L 341,485 Q 337,485 337,489 L 337,524 Q 337,536 325,536 L 299,536 Q 287,536 287,524 L 287,489 Q 287,485 283,485 L 248,485 Q 236,485 236,473 L 236,447 Q 236,435 248,435 L 283,435 Q 287,435 287,431 L 287,396 Q 287,384 299,384 Z" fill="#202124"/>
@@ -19,34 +19,32 @@
           <circle cx="758" cy="433" r="36" fill="#FF541F"/>
         </svg>
         <span>Glasspad Setup</span>
-        <span id="version-badge" class="ver-badge">v1.0.0</span>
+        <span id="version-badge" class="ver-badge">v1.1.0</span>
       </div>
 
       <div class="win-controls">
         <button id="win-min" class="win-btn" type="button" title="Minimize">
-          <svg width="12" height="12" viewBox="0 0 12 12"><line x1="2" y1="6" x2="10" y2="6" stroke="currentColor" stroke-width="1.4"/></svg>
+          <svg width="11" height="11" viewBox="0 0 12 12"><line x1="2" y1="6" x2="10" y2="6" stroke="currentColor" stroke-width="1.5"/></svg>
         </button>
         <button id="win-close" class="win-btn" type="button" title="Close">
-          <svg width="12" height="12" viewBox="0 0 12 12"><line x1="2.5" y1="2.5" x2="9.5" y2="9.5" stroke="currentColor" stroke-width="1.4"/><line x1="9.5" y1="2.5" x2="2.5" y2="9.5" stroke="currentColor" stroke-width="1.4"/></svg>
+          <svg width="11" height="11" viewBox="0 0 12 12"><line x1="2.5" y1="2.5" x2="9.5" y2="9.5" stroke="currentColor" stroke-width="1.5"/><line x1="9.5" y1="2.5" x2="2.5" y2="9.5" stroke="currentColor" stroke-width="1.5"/></svg>
         </button>
       </div>
     </header>
 
     <main id="install-view" class="content">
-      <div class="hero">
+      <div class="title-row">
         <h1>Install Glasspad</h1>
-        <p class="sub">Virtual DualShock 4 &amp; Xbox controller host for Windows.</p>
       </div>
 
-      <div class="section-label">INSTALL COMPONENTS</div>
       <div class="mode-grid">
         <button class="mode-card active" data-mode="full" type="button">
           <div class="mode-title">Full Suite</div>
-          <div class="mode-desc">Desktop UI + CLI</div>
+          <div class="mode-desc">Desktop + CLI</div>
         </button>
         <button class="mode-card" data-mode="desktop_only" type="button">
           <div class="mode-title">Desktop Only</div>
-          <div class="mode-desc">GUI &amp; Tray App</div>
+          <div class="mode-desc">App &amp; Tray</div>
         </button>
         <button class="mode-card" data-mode="cli_only" type="button">
           <div class="mode-title">CLI Only</div>
@@ -54,42 +52,35 @@
         </button>
       </div>
 
-      <div class="section-label">DESTINATION FOLDER</div>
-      <input id="install-dir-input" class="text-input" type="text" spellcheck="false" />
+      <div class="dest-block">
+        <label class="field-label" for="install-dir-input">DESTINATION FOLDER</label>
+        <div class="path-row">
+          <input id="install-dir-input" class="text-input" type="text" spellcheck="false" autocomplete="off" />
+          <button id="browse-btn" class="btn-browse" type="button">Browse…</button>
+        </div>
+      </div>
 
       <div class="glass-card options-card">
         <label class="opt-row" id="opt-path-row">
-          <div>
-            <div class="opt-title">Add <code>glasspad</code> CLI to User PATH</div>
-            <div class="opt-sub">Run <code>glasspad</code> or <code>glasspad monitor</code> from any terminal.</div>
-          </div>
+          <span class="opt-title">Add <code>glasspad</code> CLI to User PATH</span>
           <input id="opt-path" type="checkbox" checked />
         </label>
 
-        <label class="opt-row" id="opt-shortcuts-row">
-          <div>
-            <div class="opt-title">Create Start Menu &amp; Desktop Shortcuts</div>
-            <div class="opt-sub">Quick launch icon for Glasspad Desktop.</div>
-          </div>
-          <input id="opt-shortcuts" type="checkbox" checked />
+        <label class="opt-row" id="opt-desktop-shortcut-row">
+          <span class="opt-title">Create Desktop shortcut</span>
+          <input id="opt-desktop-shortcut" type="checkbox" checked />
         </label>
 
         <label class="opt-row">
-          <div>
-            <div class="opt-title">Allow UDP/TCP Port 5555 in Firewall</div>
-            <div class="opt-sub">Lets Android devices connect over Wi-Fi without prompts.</div>
-          </div>
+          <span class="opt-title">Allow Firewall ports (5555–5556)</span>
           <input id="opt-firewall" type="checkbox" checked />
         </label>
 
-        <label class="opt-row">
-          <div>
-            <div class="opt-title">
-              ViGEmBus Driver
-              <span id="vigem-pill" class="status-pill">Checking…</span>
-            </div>
-            <div class="opt-sub">Required virtual controller driver on Windows.</div>
-          </div>
+        <label class="opt-row" id="opt-vigem-row">
+          <span class="opt-title">
+            Install ViGEmBus driver
+            <span id="vigem-pill" class="status-pill">Checking…</span>
+          </span>
           <input id="opt-vigem" type="checkbox" checked />
         </label>
       </div>
@@ -97,17 +88,40 @@
       <div id="err-box" class="err-box hidden"></div>
 
       <div class="footer-actions">
-        <button id="uninstall-switch-btn" class="btn-secondary hidden" type="button">Uninstall Existing</button>
-        <button id="install-btn" class="btn-primary" type="button">Install Glasspad</button>
+        <button id="uninstall-switch-btn" class="btn-secondary hidden" type="button">Uninstall</button>
+        <button id="install-btn" class="btn-primary" type="button">Install</button>
+      </div>
+    </main>
+
+    <main id="installing-view" class="content hidden">
+      <div class="glass-card progress-card">
+        <div class="progress-head">
+          <div class="progress-title-wrap">
+            <span class="pulse-dot"></span>
+            <span id="progress-stage" class="progress-stage">Preparing installation…</span>
+          </div>
+          <span id="progress-pct" class="pct-label">0%</span>
+        </div>
+
+        <div class="progress-track">
+          <div id="progress-fill" class="progress-fill"></div>
+        </div>
+
+        <div id="progress-detail" class="progress-detail">Validating destination path</div>
       </div>
     </main>
 
     <main id="done-view" class="content hidden">
       <div class="done-card">
-        <div class="done-badge">✓</div>
-        <h2 id="done-title">Glasspad Installed</h2>
-        <p id="done-path" class="mono-sub"></p>
-        <ul id="done-files" class="file-list"></ul>
+        <div class="done-head">
+          <div class="done-badge">✓</div>
+          <div class="done-titles">
+            <h2 id="done-title">Glasspad Installed</h2>
+            <div id="done-path" class="mono-sub"></div>
+          </div>
+        </div>
+
+        <div id="done-summary" class="summary-chips"></div>
         <div id="done-warnings" class="warn-box hidden"></div>
       </div>
 
@@ -118,15 +132,17 @@
     </main>
 
     <main id="uninstall-view" class="content hidden">
-      <div class="hero">
+      <div class="title-row">
         <h1>Uninstall Glasspad</h1>
-        <p class="sub">Removes installed executables, shortcuts, PATH entry, and app registration.</p>
       </div>
-      <div class="glass-card">
-        <div class="opt-title">Install Folder</div>
+
+      <div class="glass-card uninstall-card">
+        <div class="field-label">INSTALL FOLDER</div>
         <div id="uninstall-dir-text" class="mono-sub"></div>
       </div>
+
       <div id="uninstall-err" class="err-box hidden"></div>
+
       <div class="footer-actions">
         <button id="uninstall-cancel-btn" class="btn-secondary" type="button">Cancel</button>
         <button id="uninstall-confirm-btn" class="btn-danger" type="button">Remove Glasspad</button>

@@ -8,7 +8,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use crate::backend::FeedbackEvent;
-use crate::discovery::{spawn_discovery_responder, DISCOVERY_PORT};
+use crate::discovery::{spawn_discovery_responder_with_mode, DISCOVERY_PORT};
 use crate::protocol::{
     encode_rumble, ext_payload_len, parse_auth_frame, AuthControlMsg, ControlPacket, InputPacket,
     SequenceGuard, WirePacket, EXT_KIND_AUTH, EXT_MAGIC, EXT_VERSION, INPUT_MAGIC,
@@ -197,19 +197,14 @@ impl NetHandle {
                                 &dropped_packets,
                             );
                         }
-                        Err(e)
-                            if e.kind() == io::ErrorKind::WouldBlock
-                                || e.kind() == io::ErrorKind::TimedOut =>
-                        {
-                            continue;
-                        }
+                        Err(e) if is_transient_udp_recv_error(&e) => continue,
                         Err(_) => break,
                     }
                 }
             }));
         }
 
-        // TCP (adb reverse) accept + read thread
+        // TCP (adb reverse) accept thread — spawns a worker per stream so reconnects are never blocked
         {
             let running = Arc::clone(&running);
             let encrypted_mode = Arc::clone(&encrypted_mode);
@@ -220,211 +215,42 @@ impl NetHandle {
             let last_seen = Arc::clone(&last_seen);
             let dropped_packets = Arc::clone(&dropped_packets);
             threads.push(thread::spawn(move || {
+                let mut client_threads: Vec<JoinHandle<()>> = Vec::new();
                 while running.load(Ordering::Relaxed) {
+                    client_threads.retain(|h| !h.is_finished());
                     match tcp_listener.accept() {
-                        Ok((mut stream, src)) => {
-                            let _ = stream.set_nodelay(true);
-                            let _ = stream.set_read_timeout(Some(Duration::from_millis(50)));
-                            if let Ok(writer) = stream.try_clone() {
-                                if let Ok(mut map) = tcp_streams.lock() {
-                                    map.insert(src, writer);
-                                }
-                            }
-                            let client = ClientAddr {
-                                addr: src,
-                                transport: TransportKind::Tcp,
-                            };
-                            if !encrypted_mode.load(Ordering::Relaxed) {
-                                record_activity(&active_client, &last_seen, &event_tx, client);
-                            }
-
-                            let mut guard = SequenceGuard::new();
-                            let mut hdr = [0u8; 2];
-                            let mut pkt_buf = vec![0u8; 4608];
-                            while running.load(Ordering::Relaxed) {
-                                match read_exact_or_timeout(&mut stream, &mut hdr, &running) {
-                                    Ok(true) => {
-                                        if hdr == INPUT_MAGIC {
-                                            pkt_buf[0..2].copy_from_slice(&hdr);
-                                            match read_exact_or_timeout(
-                                                &mut stream,
-                                                &mut pkt_buf[2..INPUT_PACKET_LEN],
-                                                &running,
-                                            ) {
-                                                Ok(true) => {
-                                                    if encrypted_mode.load(Ordering::Relaxed) {
-                                                        continue;
-                                                    }
-                                                    if let Ok(pkt) =
-                                                        InputPacket::parse(&pkt_buf[..INPUT_PACKET_LEN])
-                                                    {
-                                                        if guard.accept(pkt.sequence) {
-                                                            record_activity(
-                                                                &active_client,
-                                                                &last_seen,
-                                                                &event_tx,
-                                                                client,
-                                                            );
-                                                            let _ = event_tx.send(NetEvent::Input {
-                                                                packet: pkt,
-                                                                client,
-                                                            });
-                                                        } else {
-                                                            dropped_packets
-                                                                .fetch_add(1, Ordering::Relaxed);
-                                                        }
-                                                    }
-                                                }
-                                                _ => break,
-                                            }
-                                        } else if hdr == EXT_MAGIC {
-                                            let mut ext_hdr = [0u8; 2];
-                                            if !matches!(
-                                                read_exact_or_timeout(
-                                                    &mut stream,
-                                                    &mut ext_hdr,
-                                                    &running
-                                                ),
-                                                Ok(true)
-                                            ) {
-                                                break;
-                                            }
-                                            if ext_hdr[0] != EXT_VERSION {
-                                                break;
-                                            }
-                                            if ext_hdr[1] == EXT_KIND_AUTH {
-                                                let mut len_bytes = [0u8; 2];
-                                                if !matches!(
-                                                    read_exact_or_timeout(
-                                                        &mut stream,
-                                                        &mut len_bytes,
-                                                        &running
-                                                    ),
-                                                    Ok(true)
-                                                ) {
-                                                    break;
-                                                }
-                                                let json_len = u16::from_le_bytes(len_bytes) as usize;
-                                                if json_len > MAX_AUTH_JSON_LEN {
-                                                    break;
-                                                }
-                                                let total = 6 + json_len;
-                                                pkt_buf[0..2].copy_from_slice(&hdr);
-                                                pkt_buf[2..4].copy_from_slice(&ext_hdr);
-                                                pkt_buf[4..6].copy_from_slice(&len_bytes);
-                                                if !matches!(
-                                                    read_exact_or_timeout(
-                                                        &mut stream,
-                                                        &mut pkt_buf[6..total],
-                                                        &running
-                                                    ),
-                                                    Ok(true)
-                                                ) {
-                                                    break;
-                                                }
-                                                if let Ok(msg) = parse_auth_frame(&pkt_buf[..total]) {
-                                                    let _ = event_tx.send(NetEvent::AuthControl {
-                                                        msg,
-                                                        client,
-                                                    });
-                                                }
-                                            } else {
-                                                let Some(payload_len) = ext_payload_len(ext_hdr[1]) else {
-                                                    break;
-                                                };
-                                                let total = 4 + payload_len;
-                                                if total > pkt_buf.len() {
-                                                    break;
-                                                }
-                                                pkt_buf[0..2].copy_from_slice(&hdr);
-                                                pkt_buf[2..4].copy_from_slice(&ext_hdr);
-                                                if !matches!(
-                                                    read_exact_or_timeout(
-                                                        &mut stream,
-                                                        &mut pkt_buf[4..total],
-                                                        &running
-                                                    ),
-                                                    Ok(true)
-                                                ) {
-                                                    break;
-                                                }
-                                                if encrypted_mode.load(Ordering::Relaxed) {
-                                                    continue;
-                                                }
-                                                if let Ok(WirePacket::Control(ctrl)) =
-                                                    WirePacket::parse(&pkt_buf[..total])
-                                                {
-                                                    record_activity(
-                                                        &active_client,
-                                                        &last_seen,
-                                                        &event_tx,
-                                                        client,
-                                                    );
-                                                    let _ = event_tx.send(NetEvent::Control {
-                                                        packet: ctrl,
-                                                        client,
-                                                    });
-                                                }
-                                            }
-                                        } else if hdr == ENC_MAGIC {
-                                            pkt_buf[0..2].copy_from_slice(&hdr);
-                                            if !matches!(
-                                                read_exact_or_timeout(
-                                                    &mut stream,
-                                                    &mut pkt_buf[2..ENC_HEADER_LEN],
-                                                    &running
-                                                ),
-                                                Ok(true)
-                                            ) {
-                                                break;
-                                            }
-                                            let cipher_len =
-                                                u16::from_le_bytes([pkt_buf[14], pkt_buf[15]])
-                                                    as usize;
-                                            let total = ENC_HEADER_LEN + cipher_len;
-                                            if cipher_len < AES_GCM_TAG_LEN || total > pkt_buf.len()
-                                            {
-                                                break;
-                                            }
-                                            if !matches!(
-                                                read_exact_or_timeout(
-                                                    &mut stream,
-                                                    &mut pkt_buf[ENC_HEADER_LEN..total],
-                                                    &running
-                                                ),
-                                                Ok(true)
-                                            ) {
-                                                break;
-                                            }
-                                            handle_encrypted_payload(
-                                                &pkt_buf[..total],
-                                                client,
-                                                &sessions,
-                                                &mut guard,
-                                                &active_client,
-                                                &last_seen,
-                                                &event_tx,
-                                                &dropped_packets,
-                                            );
-                                        } else {
-                                            break;
-                                        }
-                                    }
-                                    Ok(false) => break,
-                                    Err(_) => break,
-                                }
-                            }
-
-                            if let Ok(mut map) = tcp_streams.lock() {
-                                map.remove(&src);
-                            }
-                            clear_if_matches(&active_client, &last_seen, &event_tx, client);
+                        Ok((stream, src)) => {
+                            let running = Arc::clone(&running);
+                            let encrypted_mode = Arc::clone(&encrypted_mode);
+                            let sessions = Arc::clone(&sessions);
+                            let event_tx = event_tx.clone();
+                            let active_client = Arc::clone(&active_client);
+                            let tcp_streams = Arc::clone(&tcp_streams);
+                            let last_seen = Arc::clone(&last_seen);
+                            let dropped_packets = Arc::clone(&dropped_packets);
+                            client_threads.push(thread::spawn(move || {
+                                handle_tcp_client(
+                                    stream,
+                                    src,
+                                    running,
+                                    encrypted_mode,
+                                    sessions,
+                                    event_tx,
+                                    active_client,
+                                    tcp_streams,
+                                    last_seen,
+                                    dropped_packets,
+                                );
+                            }));
                         }
                         Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
                             thread::sleep(Duration::from_millis(20));
                         }
                         Err(_) => break,
                     }
+                }
+                for handle in client_threads {
+                    let _ = handle.join();
                 }
             }));
         }
@@ -506,9 +332,12 @@ impl NetHandle {
 
         // Optional LAN discovery responder (best-effort if port already bound by another instance)
         if let Some(disc_port) = config.discovery_port {
-            if let Ok((_, handle)) =
-                spawn_discovery_responder(disc_port, udp_local_addr.port(), Arc::clone(&running))
-            {
+            if let Ok((_, handle)) = spawn_discovery_responder_with_mode(
+                disc_port,
+                udp_local_addr.port(),
+                Arc::clone(&running),
+                Arc::clone(&encrypted_mode),
+            ) {
                 threads.push(handle);
             }
         }
@@ -829,6 +658,190 @@ fn clear_if_matches(
             let _ = event_tx.send(NetEvent::ClientTimedOut(client));
         }
     }
+}
+
+fn is_transient_udp_recv_error(err: &io::Error) -> bool {
+    matches!(
+        err.kind(),
+        io::ErrorKind::WouldBlock
+            | io::ErrorKind::TimedOut
+            | io::ErrorKind::ConnectionReset
+            | io::ErrorKind::ConnectionAborted
+            | io::ErrorKind::ConnectionRefused
+            | io::ErrorKind::Interrupted
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn handle_tcp_client(
+    mut stream: TcpStream,
+    src: SocketAddr,
+    running: Arc<AtomicBool>,
+    encrypted_mode: Arc<AtomicBool>,
+    sessions: Arc<Mutex<SessionTable>>,
+    event_tx: Sender<NetEvent>,
+    active_client: Arc<Mutex<Option<ClientAddr>>>,
+    tcp_streams: Arc<Mutex<HashMap<SocketAddr, TcpStream>>>,
+    last_seen: Arc<Mutex<Option<Instant>>>,
+    dropped_packets: Arc<AtomicU64>,
+) {
+    let _ = stream.set_nodelay(true);
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(50)));
+    if let Ok(writer) = stream.try_clone() {
+        if let Ok(mut map) = tcp_streams.lock() {
+            map.insert(src, writer);
+        }
+    }
+    let client = ClientAddr {
+        addr: src,
+        transport: TransportKind::Tcp,
+    };
+    if !encrypted_mode.load(Ordering::Relaxed) {
+        record_activity(&active_client, &last_seen, &event_tx, client);
+    }
+
+    let mut guard = SequenceGuard::new();
+    let mut hdr = [0u8; 2];
+    let mut pkt_buf = vec![0u8; 4608];
+    while running.load(Ordering::Relaxed) {
+        match read_exact_or_timeout(&mut stream, &mut hdr, &running) {
+            Ok(true) => {
+                if hdr == INPUT_MAGIC {
+                    pkt_buf[0..2].copy_from_slice(&hdr);
+                    match read_exact_or_timeout(
+                        &mut stream,
+                        &mut pkt_buf[2..INPUT_PACKET_LEN],
+                        &running,
+                    ) {
+                        Ok(true) => {
+                            if encrypted_mode.load(Ordering::Relaxed) {
+                                continue;
+                            }
+                            if let Ok(pkt) = InputPacket::parse(&pkt_buf[..INPUT_PACKET_LEN]) {
+                                if guard.accept(pkt.sequence) {
+                                    record_activity(&active_client, &last_seen, &event_tx, client);
+                                    let _ = event_tx.send(NetEvent::Input { packet: pkt, client });
+                                } else {
+                                    dropped_packets.fetch_add(1, Ordering::Relaxed);
+                                }
+                            }
+                        }
+                        _ => break,
+                    }
+                } else if hdr == EXT_MAGIC {
+                    let mut ext_hdr = [0u8; 2];
+                    if !matches!(
+                        read_exact_or_timeout(&mut stream, &mut ext_hdr, &running),
+                        Ok(true)
+                    ) {
+                        break;
+                    }
+                    if ext_hdr[0] != EXT_VERSION {
+                        break;
+                    }
+                    if ext_hdr[1] == EXT_KIND_AUTH {
+                        let mut len_bytes = [0u8; 2];
+                        if !matches!(
+                            read_exact_or_timeout(&mut stream, &mut len_bytes, &running),
+                            Ok(true)
+                        ) {
+                            break;
+                        }
+                        let json_len = u16::from_le_bytes(len_bytes) as usize;
+                        if json_len > MAX_AUTH_JSON_LEN {
+                            break;
+                        }
+                        let total = 6 + json_len;
+                        pkt_buf[0..2].copy_from_slice(&hdr);
+                        pkt_buf[2..4].copy_from_slice(&ext_hdr);
+                        pkt_buf[4..6].copy_from_slice(&len_bytes);
+                        if !matches!(
+                            read_exact_or_timeout(&mut stream, &mut pkt_buf[6..total], &running),
+                            Ok(true)
+                        ) {
+                            break;
+                        }
+                        if let Ok(msg) = parse_auth_frame(&pkt_buf[..total]) {
+                            let _ = event_tx.send(NetEvent::AuthControl { msg, client });
+                        }
+                    } else {
+                        let Some(payload_len) = ext_payload_len(ext_hdr[1]) else {
+                            break;
+                        };
+                        let total = 4 + payload_len;
+                        if total > pkt_buf.len() {
+                            break;
+                        }
+                        pkt_buf[0..2].copy_from_slice(&hdr);
+                        pkt_buf[2..4].copy_from_slice(&ext_hdr);
+                        if !matches!(
+                            read_exact_or_timeout(&mut stream, &mut pkt_buf[4..total], &running),
+                            Ok(true)
+                        ) {
+                            break;
+                        }
+                        if encrypted_mode.load(Ordering::Relaxed) {
+                            continue;
+                        }
+                        if let Ok(WirePacket::Control(ctrl)) = WirePacket::parse(&pkt_buf[..total])
+                        {
+                            record_activity(&active_client, &last_seen, &event_tx, client);
+                            let _ = event_tx.send(NetEvent::Control {
+                                packet: ctrl,
+                                client,
+                            });
+                        }
+                    }
+                } else if hdr == ENC_MAGIC {
+                    pkt_buf[0..2].copy_from_slice(&hdr);
+                    if !matches!(
+                        read_exact_or_timeout(
+                            &mut stream,
+                            &mut pkt_buf[2..ENC_HEADER_LEN],
+                            &running
+                        ),
+                        Ok(true)
+                    ) {
+                        break;
+                    }
+                    let cipher_len = u16::from_le_bytes([pkt_buf[14], pkt_buf[15]]) as usize;
+                    let total = ENC_HEADER_LEN + cipher_len;
+                    if cipher_len < AES_GCM_TAG_LEN || total > pkt_buf.len() {
+                        break;
+                    }
+                    if !matches!(
+                        read_exact_or_timeout(
+                            &mut stream,
+                            &mut pkt_buf[ENC_HEADER_LEN..total],
+                            &running
+                        ),
+                        Ok(true)
+                    ) {
+                        break;
+                    }
+                    handle_encrypted_payload(
+                        &pkt_buf[..total],
+                        client,
+                        &sessions,
+                        &mut guard,
+                        &active_client,
+                        &last_seen,
+                        &event_tx,
+                        &dropped_packets,
+                    );
+                } else {
+                    break;
+                }
+            }
+            Ok(false) => break,
+            Err(_) => break,
+        }
+    }
+
+    if let Ok(mut map) = tcp_streams.lock() {
+        map.remove(&src);
+    }
+    clear_if_matches(&active_client, &last_seen, &event_tx, client);
 }
 
 fn read_exact_or_timeout(

@@ -46,6 +46,7 @@ class ControllerSession(
     var selectedLayout by mutableStateOf(ControllerLayouts.byId(settings.loadLayoutId()))
         private set
     var connectedHostLabel by mutableStateOf<String?>(null)
+    var hostSecurityMode by mutableStateOf(HostSecurityMode.UNKNOWN)
     var connectionError by mutableStateOf<String?>(null)
         private set
     var isConnecting by mutableStateOf(false)
@@ -90,6 +91,7 @@ class ControllerSession(
                 awaitingApproval = false
                 pairingError = null
                 isEncryptedConnection = encrypted
+                hostSecurityMode = if (encrypted) HostSecurityMode.ENCRYPTED else HostSecurityMode.FREE
                 isConnecting = false
                 isConnected = true
                 if (gyroEnabled) imuEngine.start()
@@ -100,6 +102,8 @@ class ControllerSession(
                 isConnecting = false
                 isConnected = false
                 isEncryptedConnection = false
+                hostSecurityMode = HostSecurityMode.ENCRYPTED
+                settings.clearSessionKey(hostStorageKey())
                 awaitingApproval = false
                 pairingRequired = true
                 pairingError = if (reason == "Pairing required") null else reason
@@ -135,6 +139,8 @@ class ControllerSession(
                 isConnecting = false
                 isConnected = false
                 isEncryptedConnection = false
+                pairingRequired = false
+                awaitingApproval = false
                 if (err != null) {
                     connectionError = err
                 }
@@ -250,13 +256,52 @@ class ControllerSession(
         transport.sendTouchpad(active, clicked, trackingId, x, y)
     }
 
+    fun updateHostInput(nextHost: String) {
+        host = nextHost
+        connectedHostLabel = null
+        hostSecurityMode = HostSecurityMode.UNKNOWN
+    }
+
     fun connect() {
         connectionError = null
         pairingError = null
+        pairingRequired = false
         awaitingApproval = false
         isConnecting = true
-        persistSettings()
         val (targetHost, effectiveMode) = effectiveEndpoint()
+        if (effectiveMode == TransportMode.UDP && targetHost.isBlank()) {
+            LanDiscovery.scan(unicastHost = null) { hosts ->
+                val wifiHosts = hosts.filter { !it.viaUsb }
+                val picked = wifiHosts.singleOrNull() ?: hosts.singleOrNull()
+                if (picked != null) {
+                    host = picked.ip
+                    port = picked.port
+                    connectedHostLabel = picked.name
+                    hostSecurityMode = picked.securityMode
+                    persistSettings()
+                    val savedKey = settings.loadSessionKeyHex(hostStorageKey())
+                    transport.start(
+                        host = picked.ip,
+                        port = picked.port,
+                        mode = TransportMode.UDP,
+                        targetHint = selectedLayout.targetHint,
+                        deviceId = deviceId,
+                        deviceName = deviceName,
+                        savedSessionKeyHex = savedKey,
+                        pairingCode = null,
+                    )
+                } else {
+                    isConnecting = false
+                    connectionError = if (hosts.size > 1) {
+                        "Multiple PCs found — select one above"
+                    } else {
+                        "No PC found on Wi-Fi — enter PC IP or tap SCAN"
+                    }
+                }
+            }
+            return
+        }
+        persistSettings()
         val savedKey = settings.loadSessionKeyHex(hostStorageKey())
         transport.start(
             host = targetHost,

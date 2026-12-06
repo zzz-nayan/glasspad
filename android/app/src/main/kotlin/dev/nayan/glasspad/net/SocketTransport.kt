@@ -3,18 +3,20 @@ package dev.nayan.glasspad.net
 import dev.nayan.glasspad.model.GamepadState
 import org.json.JSONObject
 import java.io.DataInputStream
+import java.io.EOFException
+import java.io.IOException
 import java.io.OutputStream
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Socket
+import java.net.SocketException
 import java.net.SocketTimeoutException
-import java.nio.ByteBuffer
-import java.nio.ByteOrder
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.concurrent.thread
 
@@ -33,10 +35,13 @@ class SocketTransport(
     private val onDisconnected: (error: String?) -> Unit = {},
 ) {
     private val running = AtomicBoolean(false)
+    private val connectionGen = AtomicLong(0L)
     private val seq = AtomicInteger(0)
     private val activeTargetHint = AtomicInteger(1)
     private val latestState = AtomicReference(GamepadState())
     private val controlQueue = ConcurrentLinkedQueue<ByteArray>()
+    private val activeUdpSocket = AtomicReference<DatagramSocket?>(null)
+    private val activeTcpSocket = AtomicReference<Socket?>(null)
 
     fun updateState(state: GamepadState) {
         latestState.set(state)
@@ -84,23 +89,24 @@ class SocketTransport(
         controlQueue.clear()
         seq.set(0)
         activeTargetHint.set(targetHint.toInt())
+        val gen = connectionGen.incrementAndGet()
         running.set(true)
 
-        thread(isDaemon = true, name = "glasspad-tx") {
+        thread(isDaemon = true, name = "glasspad-tx-$gen") {
             when (mode) {
                 TransportMode.UDP -> runUdp(
+                    gen,
                     host,
                     port,
-                    targetHint,
                     deviceId,
                     deviceName,
                     savedSessionKeyHex,
                     pairingCode,
                 )
                 TransportMode.TCP_ADB -> runTcp(
+                    gen,
                     host,
                     port,
-                    targetHint,
                     deviceId,
                     deviceName,
                     savedSessionKeyHex,
@@ -110,10 +116,13 @@ class SocketTransport(
         }
     }
 
+    private fun isActiveSession(gen: Long): Boolean =
+        running.get() && connectionGen.get() == gen
+
     private fun runUdp(
+        gen: Long,
         host: String,
         port: Int,
-        targetHint: Byte,
         deviceId: String,
         deviceName: String,
         savedSessionKeyHex: String?,
@@ -121,24 +130,37 @@ class SocketTransport(
     ) {
         var errorMsg: String? = null
         var suppressDisconnectErr = false
+        var socket: DatagramSocket? = null
         try {
-            val addr = InetAddress.getByName(host)
-            val socket = DatagramSocket()
-            socket.soTimeout = 500
+            val cleanHost = host.trim()
+            if (cleanHost.isEmpty()) {
+                errorMsg = "Enter PC IP address or tap SCAN"
+                return
+            }
+            val addr = InetAddress.getByName(cleanHost)
+            val udp = DatagramSocket()
+            socket = udp
+            activeUdpSocket.set(udp)
+            if (!isActiveSession(gen)) {
+                suppressDisconnectErr = true
+                return
+            }
+            udp.soTimeout = 500
 
             val sendAuth: (JSONObject) -> Unit = { obj ->
                 val frame = PacketEncoder.encodeAuthFrame(obj)
-                socket.send(DatagramPacket(frame, frame.size, addr, port))
+                udp.send(DatagramPacket(frame, frame.size, addr, port))
             }
             val recvAuth: (Int) -> JSONObject? = { timeoutMs ->
-                socket.soTimeout = timeoutMs
+                udp.soTimeout = timeoutMs
                 val rx = ByteArray(4608)
                 val pkt = DatagramPacket(rx, rx.size)
                 val deadline = System.currentTimeMillis() + timeoutMs
                 var parsed: JSONObject? = null
-                while (running.get() && System.currentTimeMillis() < deadline) {
+                while (isActiveSession(gen) && System.currentTimeMillis() < deadline) {
+                    pkt.length = rx.size
                     try {
-                        socket.receive(pkt)
+                        udp.receive(pkt)
                         val json = PacketEncoder.decodeAuthFrame(rx, pkt.length)
                         if (json != null) {
                             parsed = json
@@ -146,23 +168,36 @@ class SocketTransport(
                         }
                     } catch (_: SocketTimeoutException) {
                         break
+                    } catch (_: SocketException) {
+                        break
                     }
                 }
                 parsed
             }
 
-            val crypto = if (pairingCode != null) {
-                performPairing(
-                    pairingCode,
-                    deviceId,
-                    deviceName,
-                    sendAuth,
-                    recvAuth,
-                    onNeedsStop = { suppressDisconnectErr = true },
-                )
+            val crypto: SessionCrypto? = if (pairingCode != null) {
+                when (
+                    val pairRes = performPairing(
+                        gen,
+                        pairingCode,
+                        deviceId,
+                        deviceName,
+                        sendAuth,
+                        recvAuth,
+                        onNeedsStop = { suppressDisconnectErr = true },
+                    )
+                ) {
+                    is PairOutcome.FreeModeOk -> null
+                    is PairOutcome.EncryptedOk -> pairRes.crypto
+                    is PairOutcome.Failed -> {
+                        suppressDisconnectErr = true
+                        return
+                    }
+                }
             } else {
                 when (
                     val res = performAuthHello(
+                        gen,
                         deviceId,
                         deviceName,
                         savedSessionKeyHex,
@@ -174,35 +209,36 @@ class SocketTransport(
                     is AuthOutcome.EncryptedOk -> res.crypto
                     is AuthOutcome.PairRequired -> {
                         suppressDisconnectErr = true
-                        onPairingRequired(res.reason)
-                        socket.close()
+                        if (isActiveSession(gen)) {
+                            onPairingRequired(res.reason)
+                        }
                         return
                     }
                     is AuthOutcome.Failed -> {
                         errorMsg = res.reason
-                        socket.close()
                         return
                     }
                 }
             }
 
-            if (!running.get() || (pairingCode != null && crypto == null)) {
-                socket.close()
+            if (!isActiveSession(gen)) {
+                suppressDisconnectErr = true
                 return
             }
 
-            socket.soTimeout = 100
+            udp.soTimeout = 100
             onConnected(crypto != null)
 
-            val rxThread = thread(isDaemon = true, name = "glasspad-udp-rx") {
-                val rxBuf = ByteArray(256)
+            val rxThread = thread(isDaemon = true, name = "glasspad-udp-rx-$gen") {
+                val rxBuf = ByteArray(512)
                 val rxPkt = DatagramPacket(rxBuf, rxBuf.size)
-                while (running.get()) {
-                    runCatching {
-                        socket.receive(rxPkt)
+                while (isActiveSession(gen) && !udp.isClosed) {
+                    rxPkt.length = rxBuf.size
+                    try {
+                        udp.receive(rxPkt)
                         val len = rxPkt.length
                         if (crypto != null) {
-                            val pt = crypto.decryptFrame(rxBuf, len) ?: return@runCatching
+                            val pt = crypto.decryptFrame(rxBuf, len) ?: continue
                             PacketEncoder.decodeRumble(pt, pt.size)?.let { (l, s) ->
                                 onRumble(l, s)
                             }
@@ -211,56 +247,84 @@ class SocketTransport(
                                 onRumble(l, s)
                             }
                         }
+                    } catch (_: SocketTimeoutException) {
+                        continue
+                    } catch (_: SocketException) {
+                        break
+                    } catch (_: IOException) {
+                        if (!isActiveSession(gen) || udp.isClosed) break
+                    } catch (_: Throwable) {
+                        if (!isActiveSession(gen)) break
                     }
                 }
             }
 
             val txPlain = ByteArray(PacketEncoder.INPUT_PACKET_LEN)
             var ticks = 0
-            while (running.get()) {
+            var consecutiveSendErrors = 0
+            while (isActiveSession(gen)) {
                 if (ticks % 250 == 0) {
                     val hsPlain = PacketEncoder.encodeHandshake(activeTargetHint.get().toByte())
                     val wire = crypto?.encryptFrame(hsPlain) ?: hsPlain
                     try {
-                        socket.send(DatagramPacket(wire, wire.size, addr, port))
-                    } catch (_: Throwable) {}
+                        udp.send(DatagramPacket(wire, wire.size, addr, port))
+                    } catch (_: IOException) {}
                 }
                 while (true) {
                     val ctrl = controlQueue.poll() ?: break
                     val wire = crypto?.encryptFrame(ctrl) ?: ctrl
                     try {
-                        socket.send(DatagramPacket(wire, wire.size, addr, port))
-                    } catch (_: Throwable) {}
+                        udp.send(DatagramPacket(wire, wire.size, addr, port))
+                    } catch (_: IOException) {}
                 }
                 val s = seq.getAndIncrement()
                 PacketEncoder.encodeInput(latestState.get(), s, txPlain)
                 val wire = crypto?.encryptFrame(txPlain) ?: txPlain
                 try {
-                    socket.send(DatagramPacket(wire, wire.size, addr, port))
-                } catch (_: Throwable) {}
+                    udp.send(DatagramPacket(wire, wire.size, addr, port))
+                    consecutiveSendErrors = 0
+                } catch (ioe: IOException) {
+                    consecutiveSendErrors++
+                    if (consecutiveSendErrors >= 25) {
+                        if (isActiveSession(gen)) {
+                            errorMsg = ioe.message ?: "UDP send failed"
+                        }
+                        break
+                    }
+                }
 
                 ticks++
                 Thread.sleep(4)
             }
 
-            socket.close()
+            try {
+                udp.close()
+            } catch (_: Throwable) {}
             rxThread.join(200)
         } catch (t: Throwable) {
-            if (!suppressDisconnectErr && running.get()) {
+            if (!suppressDisconnectErr && isActiveSession(gen)) {
                 errorMsg = t.message ?: "UDP error"
             }
         } finally {
-            running.set(false)
-            if (!suppressDisconnectErr) {
-                onDisconnected(errorMsg)
+            try {
+                socket?.close()
+            } catch (_: Throwable) {}
+            if (socket != null) {
+                activeUdpSocket.compareAndSet(socket, null)
+            }
+            if (connectionGen.get() == gen) {
+                running.set(false)
+                if (!suppressDisconnectErr) {
+                    onDisconnected(errorMsg)
+                }
             }
         }
     }
 
     private fun runTcp(
+        gen: Long,
         host: String,
         port: Int,
-        targetHint: Byte,
         deviceId: String,
         deviceName: String,
         savedSessionKeyHex: String?,
@@ -268,12 +332,20 @@ class SocketTransport(
     ) {
         var errorMsg: String? = null
         var suppressDisconnectErr = false
+        var socket: Socket? = null
         try {
-            val socket = Socket()
-            socket.tcpNoDelay = true
-            socket.connect(InetSocketAddress(host, port), 2000)
-            val out: OutputStream = socket.getOutputStream()
-            val dataIn = DataInputStream(socket.getInputStream())
+            val cleanHost = host.trim().ifEmpty { "127.0.0.1" }
+            val tcp = Socket()
+            socket = tcp
+            activeTcpSocket.set(tcp)
+            tcp.tcpNoDelay = true
+            tcp.connect(InetSocketAddress(cleanHost, port), 2000)
+            if (!isActiveSession(gen)) {
+                suppressDisconnectErr = true
+                return
+            }
+            val out: OutputStream = tcp.getOutputStream()
+            val dataIn = DataInputStream(tcp.getInputStream())
 
             val sendAuth: (JSONObject) -> Unit = { obj ->
                 val frame = PacketEncoder.encodeAuthFrame(obj)
@@ -281,22 +353,32 @@ class SocketTransport(
                 out.flush()
             }
             val recvAuth: (Int) -> JSONObject? = { timeoutMs ->
-                socket.soTimeout = timeoutMs
-                readTcpAuthJson(dataIn)
+                readTcpAuthJson(gen, tcp, dataIn, timeoutMs)
             }
 
-            val crypto = if (pairingCode != null) {
-                performPairing(
-                    pairingCode,
-                    deviceId,
-                    deviceName,
-                    sendAuth,
-                    recvAuth,
-                    onNeedsStop = { suppressDisconnectErr = true },
-                )
+            val crypto: SessionCrypto? = if (pairingCode != null) {
+                when (
+                    val pairRes = performPairing(
+                        gen,
+                        pairingCode,
+                        deviceId,
+                        deviceName,
+                        sendAuth,
+                        recvAuth,
+                        onNeedsStop = { suppressDisconnectErr = true },
+                    )
+                ) {
+                    is PairOutcome.FreeModeOk -> null
+                    is PairOutcome.EncryptedOk -> pairRes.crypto
+                    is PairOutcome.Failed -> {
+                        suppressDisconnectErr = true
+                        return
+                    }
+                }
             } else {
                 when (
                     val res = performAuthHello(
+                        gen,
                         deviceId,
                         deviceName,
                         savedSessionKeyHex,
@@ -308,29 +390,29 @@ class SocketTransport(
                     is AuthOutcome.EncryptedOk -> res.crypto
                     is AuthOutcome.PairRequired -> {
                         suppressDisconnectErr = true
-                        onPairingRequired(res.reason)
-                        socket.close()
+                        if (isActiveSession(gen)) {
+                            onPairingRequired(res.reason)
+                        }
                         return
                     }
                     is AuthOutcome.Failed -> {
                         errorMsg = res.reason
-                        socket.close()
                         return
                     }
                 }
             }
 
-            if (!running.get() || (pairingCode != null && crypto == null)) {
-                socket.close()
+            if (!isActiveSession(gen)) {
+                suppressDisconnectErr = true
                 return
             }
 
-            socket.soTimeout = 0
+            tcp.soTimeout = 0
             onConnected(crypto != null)
 
-            val rxThread = thread(isDaemon = true, name = "glasspad-tcp-rx") {
+            val rxThread = thread(isDaemon = true, name = "glasspad-tcp-rx-$gen") {
                 val hdr2 = ByteArray(2)
-                while (running.get()) {
+                while (isActiveSession(gen) && !tcp.isClosed) {
                     val ok = runCatching {
                         dataIn.readFully(hdr2)
                         if (hdr2[0] == 0x52.toByte() && hdr2[1] == 0x4D.toByte()) {
@@ -368,6 +450,10 @@ class SocketTransport(
                                     .coerceAtMost(PacketEncoder.MAX_AUTH_JSON_LEN)
                                 val payload = ByteArray(jl)
                                 dataIn.readFully(payload)
+                            } else {
+                                val skipLen = extPayloadSize(ext[1]) ?: return@runCatching false
+                                val skip = ByteArray(skipLen)
+                                dataIn.readFully(skip)
                             }
                         } else {
                             return@runCatching false
@@ -380,7 +466,7 @@ class SocketTransport(
 
             val txPlain = ByteArray(PacketEncoder.INPUT_PACKET_LEN)
             var ticks = 0
-            while (running.get()) {
+            while (isActiveSession(gen)) {
                 if (ticks % 250 == 0) {
                     val hsPlain = PacketEncoder.encodeHandshake(activeTargetHint.get().toByte())
                     val hsWire = crypto?.encryptFrame(hsPlain) ?: hsPlain
@@ -406,16 +492,26 @@ class SocketTransport(
                 Thread.sleep(4)
             }
 
-            socket.close()
+            try {
+                tcp.close()
+            } catch (_: Throwable) {}
             rxThread.join(200)
         } catch (t: Throwable) {
-            if (!suppressDisconnectErr && running.get()) {
+            if (!suppressDisconnectErr && isActiveSession(gen)) {
                 errorMsg = "USB ADB unreachable on $host:$port — enable USB ADB on PC"
             }
         } finally {
-            running.set(false)
-            if (!suppressDisconnectErr) {
-                onDisconnected(errorMsg)
+            try {
+                socket?.close()
+            } catch (_: Throwable) {}
+            if (socket != null) {
+                activeTcpSocket.compareAndSet(socket, null)
+            }
+            if (connectionGen.get() == gen) {
+                running.set(false)
+                if (!suppressDisconnectErr) {
+                    onDisconnected(errorMsg)
+                }
             }
         }
     }
@@ -427,7 +523,14 @@ class SocketTransport(
         data class Failed(val reason: String) : AuthOutcome
     }
 
+    private sealed interface PairOutcome {
+        data object FreeModeOk : PairOutcome
+        data class EncryptedOk(val crypto: SessionCrypto) : PairOutcome
+        data object Failed : PairOutcome
+    }
+
     private fun performAuthHello(
+        gen: Long,
         deviceId: String,
         deviceName: String,
         savedSessionKeyHex: String?,
@@ -443,24 +546,44 @@ class SocketTransport(
 
         var reply: JSONObject? = null
         for (attempt in 0 until 3) {
-            if (!running.get()) return AuthOutcome.Failed("Cancelled")
+            if (!isActiveSession(gen)) return AuthOutcome.Failed("Cancelled")
             sendAuth(hello)
             reply = recvAuth(650)
             if (reply != null) break
         }
         val msg = reply ?: return AuthOutcome.Failed("No response from PC — check Glasspad on PC")
 
-        when (msg.optString("type")) {
+        return when (msg.optString("type")) {
             "auth_result" -> {
-                if (msg.optString("status") == "ok" && msg.optString("mode") == "free") {
-                    return AuthOutcome.FreeOk
+                val status = msg.optString("status")
+                val mode = msg.optString("mode")
+                if (status == "ok" && mode == "free") {
+                    AuthOutcome.FreeOk
+                } else {
+                    AuthOutcome.PairRequired(
+                        PacketEncoder.optCleanString(msg, "reason") ?: "Pairing required",
+                    )
                 }
-                return AuthOutcome.PairRequired(msg.optString("reason", "Pairing required"))
+            }
+            "pair_result" -> {
+                if (msg.optString("status") == "free_mode") {
+                    AuthOutcome.FreeOk
+                } else {
+                    AuthOutcome.PairRequired(
+                        PacketEncoder.optCleanString(msg, "reason") ?: "Pairing required",
+                    )
+                }
             }
             "auth_challenge" -> {
                 val status = msg.optString("status")
+                val mode = msg.optString("mode")
+                if (mode == "free" || status == "free") {
+                    return AuthOutcome.FreeOk
+                }
                 if (status == "pair_required") {
-                    return AuthOutcome.PairRequired(msg.optString("reason", "Pairing required"))
+                    return AuthOutcome.PairRequired(
+                        PacketEncoder.optCleanString(msg, "reason") ?: "Pairing required",
+                    )
                 }
                 if (status != "verify" || savedSessionKeyHex.isNullOrBlank()) {
                     return AuthOutcome.PairRequired("Saved key missing — please pair again")
@@ -487,42 +610,59 @@ class SocketTransport(
                 val res = recvAuth(1500)
                     ?: return AuthOutcome.Failed("Timed out waiting for auth verification")
                 if (res.optString("type") == "auth_result" && res.optString("status") == "ok") {
+                    if (res.optString("mode") == "free") {
+                        return AuthOutcome.FreeOk
+                    }
                     val sid = res.optLong("session_id", 0L).toInt()
                     if (sid == 0) return AuthOutcome.Failed("Invalid session id from PC")
                     return AuthOutcome.EncryptedOk(SessionCrypto(sid, keyBytes))
                 }
-                return AuthOutcome.PairRequired(res.optString("reason", "Pairing required"))
+                AuthOutcome.PairRequired(
+                    PacketEncoder.optCleanString(res, "reason") ?: "Pairing required",
+                )
             }
-            else -> return AuthOutcome.Failed("Unexpected auth message")
+            else -> AuthOutcome.Failed("Unexpected auth message")
         }
     }
 
     private fun performPairing(
+        gen: Long,
         pairingCode: String,
         deviceId: String,
         deviceName: String,
         sendAuth: (JSONObject) -> Unit,
         recvAuth: (Int) -> JSONObject?,
         onNeedsStop: () -> Unit,
-    ): SessionCrypto? {
+    ): PairOutcome {
         val kp = CryptoEngine.generateEphemeralP256()
         val clientPubHex = CryptoEngine.toHex(CryptoEngine.publicKeyToSec1Bytes(kp))
         val clientNonce = CryptoEngine.randomNonce16()
+        val initObj = JSONObject()
+            .put("type", "pair_init")
+            .put("device_id", deviceId)
+            .put("device_name", deviceName)
+            .put("client_pub_hex", clientPubHex)
+            .put("client_nonce_hex", CryptoEngine.toHex(clientNonce))
 
-        sendAuth(
-            JSONObject()
-                .put("type", "pair_init")
-                .put("device_id", deviceId)
-                .put("device_name", deviceName)
-                .put("client_pub_hex", clientPubHex)
-                .put("client_nonce_hex", CryptoEngine.toHex(clientNonce)),
-        )
-
-        val challenge = recvAuth(2000)
+        var challenge: JSONObject? = null
+        for (attempt in 0 until 3) {
+            if (!isActiveSession(gen)) return PairOutcome.Failed
+            sendAuth(initObj)
+            challenge = recvAuth(1200)
+            if (challenge != null) break
+        }
+        if (challenge?.optString("type") == "pair_result" &&
+            challenge.optString("status") == "free_mode"
+        ) {
+            return PairOutcome.FreeModeOk
+        }
         if (challenge == null || challenge.optString("type") != "pair_challenge") {
             onNeedsStop()
-            onPairingError(challenge?.optString("reason") ?: "No pairing challenge from PC")
-            return null
+            if (isActiveSession(gen)) {
+                val reason = challenge?.let { PacketEncoder.optCleanString(it, "reason") }
+                onPairingError(reason ?: "No pairing challenge from PC")
+            }
+            return PairOutcome.Failed
         }
 
         val pairId = challenge.optString("pair_id")
@@ -540,60 +680,73 @@ class SocketTransport(
             deviceName,
         )
 
-        sendAuth(
-            JSONObject()
-                .put("type", "pair_verify")
-                .put("pair_id", pairId)
-                .put("proof_hex", CryptoEngine.toHex(proof)),
-        )
+        val verifyObj = JSONObject()
+            .put("type", "pair_verify")
+            .put("pair_id", pairId)
+            .put("proof_hex", CryptoEngine.toHex(proof))
 
-        var res = recvAuth(2000)
+        var res: JSONObject? = null
+        for (attempt in 0 until 2) {
+            if (!isActiveSession(gen)) return PairOutcome.Failed
+            sendAuth(verifyObj)
+            res = recvAuth(1500)
+            if (res != null) break
+        }
         if (res == null) {
             onNeedsStop()
-            onPairingError("Timed out verifying pairing code")
-            return null
+            if (isActiveSession(gen)) {
+                onPairingError("Timed out verifying pairing code")
+            }
+            return PairOutcome.Failed
         }
 
         var notifiedWaiting = false
         val waitStart = System.currentTimeMillis()
-        while (running.get()) {
+        while (isActiveSession(gen)) {
             val status = res?.optString("status") ?: ""
             when (status) {
+                "free_mode" -> return PairOutcome.FreeModeOk
                 "bad_code" -> {
                     onNeedsStop()
-                    onPairingError(res?.optString("reason") ?: "Invalid pairing code")
-                    return null
+                    onPairingError(
+                        res?.let { PacketEncoder.optCleanString(it, "reason") }
+                            ?: "Invalid pairing code",
+                    )
+                    return PairOutcome.Failed
                 }
                 "denied", "expired", "error" -> {
                     onNeedsStop()
-                    onPairingError(res?.optString("reason") ?: "Connection rejected on PC")
-                    return null
+                    onPairingError(
+                        res?.let { PacketEncoder.optCleanString(it, "reason") }
+                            ?: "Connection rejected on PC",
+                    )
+                    return PairOutcome.Failed
                 }
                 "approved" -> {
                     val sid = res?.optLong("session_id", 0L)?.toInt() ?: 0
                     if (sid == 0) {
                         onNeedsStop()
                         onPairingError("Invalid session ID returned")
-                        return null
+                        return PairOutcome.Failed
                     }
-                    val durLabel = res?.optString("duration_label", "") ?: ""
+                    val durLabel = res?.let { PacketEncoder.optCleanString(it, "duration_label") } ?: ""
                     onPairingCompleted(CryptoEngine.toHex(sessionKey), durLabel)
-                    return SessionCrypto(sid, sessionKey)
+                    return PairOutcome.EncryptedOk(SessionCrypto(sid, sessionKey))
                 }
-                "pending_approval" -> {
-                    if (!notifiedWaiting) {
+                "pending_approval", "" -> {
+                    if (status == "pending_approval" && !notifiedWaiting) {
                         notifiedWaiting = true
                         onAwaitingApproval()
                     }
                     if (System.currentTimeMillis() - waitStart > 180_000L) {
                         onNeedsStop()
                         onPairingError("Approval timed out on PC")
-                        return null
+                        return PairOutcome.Failed
                     }
                     val pushed = recvAuth(500)
                     if (pushed != null && pushed.optString("type") == "pair_result") {
                         res = pushed
-                    } else {
+                    } else if (isActiveSession(gen)) {
                         sendAuth(JSONObject().put("type", "pair_poll").put("pair_id", pairId))
                         res = recvAuth(500)
                     }
@@ -601,36 +754,79 @@ class SocketTransport(
                 else -> {
                     onNeedsStop()
                     onPairingError("Unexpected pairing status: $status")
-                    return null
+                    return PairOutcome.Failed
                 }
             }
+        }
+        return PairOutcome.Failed
+    }
+
+    private fun extPayloadSize(kind: Byte): Int? = when (kind.toInt() and 0xFF) {
+        0x01 -> 4
+        0x02 -> 14
+        0x03 -> 4
+        0x04 -> 6
+        0x05 -> 2
+        else -> null
+    }
+
+    private fun readTcpAuthJson(
+        gen: Long,
+        socket: Socket,
+        dataIn: DataInputStream,
+        timeoutMs: Int,
+    ): JSONObject? {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (isActiveSession(gen)) {
+            val remaining = (deadline - System.currentTimeMillis()).toInt()
+            if (remaining <= 0) return null
+            val parsed = runCatching {
+                socket.soTimeout = remaining.coerceIn(50, timeoutMs)
+                val hdr2 = ByteArray(2)
+                dataIn.readFully(hdr2)
+                if (hdr2[0] == 0x52.toByte() && hdr2[1] == 0x4D.toByte()) {
+                    dataIn.readFully(ByteArray(2))
+                    return@runCatching null
+                }
+                if (hdr2[0] != 0x47.toByte() || hdr2[1] != 0x50.toByte()) {
+                    return@runCatching null
+                }
+                val ext = ByteArray(2)
+                dataIn.readFully(ext)
+                if (ext[0] != 0x01.toByte()) return@runCatching null
+                if (ext[1] == PacketEncoder.EXT_KIND_AUTH) {
+                    val lenBytes = ByteArray(2)
+                    dataIn.readFully(lenBytes)
+                    val jsonLen = ((lenBytes[0].toInt() and 0xFF) or ((lenBytes[1].toInt() and 0xFF) shl 8))
+                    if (jsonLen > PacketEncoder.MAX_AUTH_JSON_LEN) return@runCatching null
+                    val body = ByteArray(jsonLen)
+                    dataIn.readFully(body)
+                    JSONObject(String(body, Charsets.UTF_8))
+                } else {
+                    val skipLen = extPayloadSize(ext[1]) ?: return@runCatching null
+                    dataIn.readFully(ByteArray(skipLen))
+                    null
+                }
+            }.getOrElse { err ->
+                if (err is EOFException || err is SocketException || err is SocketTimeoutException) {
+                    return null
+                }
+                null
+            }
+            if (parsed != null) return parsed
         }
         return null
     }
 
-    private fun readTcpAuthJson(dataIn: DataInputStream): JSONObject? {
-        return runCatching {
-            val hdr = ByteArray(4)
-            dataIn.readFully(hdr)
-            if (hdr[0] != 0x47.toByte() || hdr[1] != 0x50.toByte() ||
-                hdr[2] != 0x01.toByte() || hdr[3] != PacketEncoder.EXT_KIND_AUTH
-            ) {
-                return@runCatching null
-            }
-            val lenBytes = ByteArray(2)
-            dataIn.readFully(lbOrEmpty(lenBytes))
-            val jsonLen = ((lenBytes[0].toInt() and 0xFF) or ((lenBytes[1].toInt() and 0xFF) shl 8))
-            if (jsonLen > PacketEncoder.MAX_AUTH_JSON_LEN) return@runCatching null
-            val body = ByteArray(jsonLen)
-            dataIn.readFully(body)
-            JSONObject(String(body, Charsets.UTF_8))
-        }.getOrNull()
-    }
-
-    private fun lbOrEmpty(b: ByteArray): ByteArray = b
-
     fun stop() {
         running.set(false)
+        connectionGen.incrementAndGet()
+        try {
+            activeUdpSocket.getAndSet(null)?.close()
+        } catch (_: Throwable) {}
+        try {
+            activeTcpSocket.getAndSet(null)?.close()
+        } catch (_: Throwable) {}
         controlQueue.clear()
     }
 }

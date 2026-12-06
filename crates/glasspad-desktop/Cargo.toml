@@ -3,6 +3,14 @@ name = "glasspad-desktop"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+description = "Glasspad"
+
+[package.metadata.tauri-winres]
+FileDescription = "Glasspad"
+ProductName = "Glasspad"
+InternalName = "Glasspad"
+OriginalFilename = "glasspad-desktop.exe"
+CompanyName = "Glasspad"
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
@@ -12,3 +20,6 @@ glasspad-core.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tauri = { version = "2", features = ["tray-icon"] }
+
+[target.'cfg(windows)'.dependencies]
+winapi = { version = "0.3", features = ["handleapi", "synchapi", "errhandlingapi", "winbase", "winerror", "winnt", "winuser"] }
