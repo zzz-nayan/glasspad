@@ -4,6 +4,7 @@ dist/
 *.pdb
 crates/glasspad-installer/payload/
 android/.gradle/
+android/.kotlin/
 android/build/
 android/app/build/
 android/local.properties

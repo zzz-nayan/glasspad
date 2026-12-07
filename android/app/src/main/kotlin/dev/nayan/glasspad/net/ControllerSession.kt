@@ -146,6 +146,7 @@ class ControllerSession(
                 isEncryptedConnection = false
                 pairingRequired = false
                 awaitingApproval = false
+                pairingError = null
                 if (err != null) {
                     connectionError = err
                 }
@@ -332,6 +333,7 @@ class ControllerSession(
     fun submitPairingCode(rawInput: String) {
         val parsed = PacketEncoder.parsePairUri(rawInput)
         if (parsed == null) {
+            pairingRequired = true
             pairingError = "Enter a valid 6-digit pairing code or pair link"
             return
         }
@@ -342,6 +344,7 @@ class ControllerSession(
             port = parsed.port
         }
         persistSettings()
+        pairingRequired = true
         pairingError = null
         awaitingApproval = false
         isConnecting = true

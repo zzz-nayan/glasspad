@@ -1106,19 +1106,28 @@ fn record_encrypted_activity(
 }
 
 fn record_activity(
+    encrypted_mode: &Arc<AtomicBool>,
+    session_epoch: &Arc<AtomicU64>,
+    expected_epoch: u64,
     active_client: &Arc<Mutex<Option<ClientAddr>>>,
     last_seen: &Arc<Mutex<Option<Instant>>>,
     event_tx: &Sender<NetEvent>,
     client: ClientAddr,
 ) {
+    let Ok(mut lock) = active_client.lock() else {
+        return;
+    };
+    if encrypted_mode.load(Ordering::SeqCst)
+        || session_epoch.load(Ordering::SeqCst) != expected_epoch
+    {
+        return;
+    }
     if let Ok(mut ts) = last_seen.lock() {
         *ts = Some(Instant::now());
     }
-    if let Ok(mut lock) = active_client.lock() {
-        if *lock != Some(client) {
-            *lock = Some(client);
-            let _ = event_tx.send(NetEvent::ClientConnected(client));
-        }
+    if *lock != Some(client) {
+        *lock = Some(client);
+        let _ = event_tx.send(NetEvent::ClientConnected(client));
     }
 }
 
@@ -1168,6 +1177,7 @@ fn handle_tcp_client(
 ) {
     let _ = stream.set_nodelay(true);
     let _ = stream.set_read_timeout(Some(Duration::from_millis(50)));
+    let expected_epoch = session_epoch.load(Ordering::SeqCst);
     let stream_closed = Arc::new(AtomicBool::new(false));
     if let Ok(writer) = stream.try_clone() {
         if let Ok(mut map) = tcp_streams.lock() {
@@ -1185,7 +1195,15 @@ fn handle_tcp_client(
         transport: TransportKind::Tcp,
     };
     if !encrypted_mode.load(Ordering::SeqCst) {
-        record_activity(&active_client, &last_seen, &event_tx, client);
+        record_activity(
+            &encrypted_mode,
+            &session_epoch,
+            expected_epoch,
+            &active_client,
+            &last_seen,
+            &event_tx,
+            client,
+        );
     }
 
     let mut guard = SequenceGuard::new();
@@ -1411,4 +1429,42 @@ fn read_exact_or_timeout(
         }
     }
     Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::{IpAddr, Ipv4Addr};
+
+    #[test]
+    fn record_activity_ignores_stale_epoch_or_encrypted_mode() {
+        let encrypted_mode = Arc::new(AtomicBool::new(false));
+        let session_epoch = Arc::new(AtomicU64::new(1));
+        let active_client: Arc<Mutex<Option<ClientAddr>>> = Arc::new(Mutex::new(None));
+        let last_seen: Arc<Mutex<Option<Instant>>> = Arc::new(Mutex::new(None));
+        let (tx, rx) = mpsc::channel();
+        let client = ClientAddr {
+            addr: SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 51000),
+            transport: TransportKind::Tcp,
+        };
+
+        // Stale epoch must not record active_client or emit ClientConnected
+        record_activity(&encrypted_mode, &session_epoch, 0, &active_client, &last_seen, &tx, client);
+        assert!(active_client.lock().unwrap().is_none());
+        assert!(last_seen.lock().unwrap().is_none());
+        assert!(rx.try_recv().is_err());
+
+        // Encrypted mode must not record active_client or emit ClientConnected
+        encrypted_mode.store(true, Ordering::SeqCst);
+        record_activity(&encrypted_mode, &session_epoch, 1, &active_client, &last_seen, &tx, client);
+        assert!(active_client.lock().unwrap().is_none());
+        assert!(rx.try_recv().is_err());
+
+        // Free mode with matching epoch records active_client cleanly
+        encrypted_mode.store(false, Ordering::SeqCst);
+        record_activity(&encrypted_mode, &session_epoch, 1, &active_client, &last_seen, &tx, client);
+        assert_eq!(*active_client.lock().unwrap(), Some(client));
+        assert!(last_seen.lock().unwrap().is_some());
+        assert!(matches!(rx.try_recv(), Ok(NetEvent::ClientConnected(c)) if c == client));
+    }
 }

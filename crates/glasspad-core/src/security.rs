@@ -798,6 +798,8 @@ pub struct PendingApproval {
     pub session_key: [u8; 32],
     pub server_proof_hex: String,
     pub requested_at_unix: u64,
+    kc_a: [u8; 32],
+    tt_hash: [u8; 64],
     requested_at: Instant,
 }
 
@@ -1191,6 +1193,28 @@ impl PairingManager {
         }
 
         let Some(hs) = self.handshaking.get(pair_id) else {
+            // Idempotent UDP retry recovery: if the client already passed verification and is
+            // awaiting approval, re-verify its proof without charging a false failure.
+            if let Some(pending) = self
+                .pending_approvals
+                .iter()
+                .find(|p| p.pair_id == pair_id && p.remote_addr.ip() == remote_ip)
+            {
+                let retry_ok = match hex_decode(proof_hex) {
+                    Ok(proof_bytes) if proof_bytes.len() == 32 => {
+                        let mut mac = <HmacSha256 as Mac>::new_from_slice(&pending.kc_a)
+                            .expect("HMAC accepts arbitrary key size");
+                        mac.update(&pending.tt_hash);
+                        mac.verify_slice(&proof_bytes).is_ok()
+                    }
+                    _ => false,
+                };
+                if retry_ok {
+                    return Ok(PairVerifyOutcome::Verified {
+                        server_proof_hex: pending.server_proof_hex.clone(),
+                    });
+                }
+            }
             self.record_verify_failure(remote_ip, now, false);
             return Ok(PairVerifyOutcome::ExpiredOrUnknown);
         };
@@ -1223,13 +1247,17 @@ impl PairingManager {
             if pair_invalidated {
                 self.handshaking.remove(pair_id);
             }
-            let (code_rotated, cooldown_secs) =
+            let (code_rotated, cooldown_secs, ip_failures) =
                 self.record_verify_failure(remote_ip, now, pair_invalidated);
             let pair_invalidated = pair_invalidated || code_rotated;
             let attempts_remaining = if pair_invalidated {
                 0
             } else {
-                MAX_PAIR_VERIFY_ATTEMPTS_PER_ID.saturating_sub(pair_failed)
+                let ip_remaining = MAX_PAIR_VERIFY_ATTEMPTS_PER_ID
+                    .saturating_sub(ip_failures % MAX_PAIR_VERIFY_ATTEMPTS_PER_ID);
+                MAX_PAIR_VERIFY_ATTEMPTS_PER_ID
+                    .saturating_sub(pair_failed)
+                    .min(ip_remaining)
             };
 
             return Ok(PairVerifyOutcome::BadCode {
@@ -1262,6 +1290,8 @@ impl PairingManager {
             session_key: hs.session_key,
             server_proof_hex: server_proof_hex.clone(),
             requested_at_unix: now_unix_secs(),
+            kc_a: hs.kc_a,
+            tt_hash: hs.tt_hash,
             requested_at: now,
         });
         Ok(PairVerifyOutcome::Verified { server_proof_hex })
@@ -1305,7 +1335,7 @@ impl PairingManager {
         ip: IpAddr,
         now: Instant,
         force_rotate: bool,
-    ) -> (bool, Option<u64>) {
+    ) -> (bool, Option<u64>, u32) {
         let (ip_failures, ip_cooldown) = {
             let bucket = self.ensure_ip_bucket(ip, now);
             bucket.refresh_if_due(now);
@@ -1349,7 +1379,7 @@ impl PairingManager {
             self.rotate_code_at(now);
         }
 
-        (should_rotate, ip_cooldown)
+        (should_rotate, ip_cooldown, ip_failures)
     }
 
     pub fn pending_approvals(&self) -> Vec<PendingApprovalInfo> {
@@ -2803,5 +2833,120 @@ mod tests {
         assert!(store.get_allowed("d1", 5001).is_none());
 
         let _ = fs::remove_file(&dir);
+    }
+
+    #[test]
+    fn cross_pair_id_attempts_remaining_decrements_and_udp_verify_retry_is_idempotent() {
+        let mut t = Instant::now();
+        let mut pm = PairingManager::new_at(t);
+        let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(192, 168, 1, 77)), 42000);
+        let bad = hex_encode(&[0x33u8; 32]);
+
+        // Android creates a fresh pair_id per code submission; attempts_remaining must reflect IP tier: 4 -> 3 -> 2 -> 1 -> 0
+        for expected_rem in [4u32, 3, 2, 1] {
+            let (_, pa) = spake2_client_start(pm.code());
+            let (pid, _, _) = pm
+                .begin_pair_at(
+                    "dev-phone".into(),
+                    "Pixel".into(),
+                    &hex_encode(&pa),
+                    &hex_encode(&[expected_rem as u8; 16]),
+                    addr,
+                    false,
+                    t,
+                )
+                .unwrap();
+            t += Duration::from_secs(1);
+            let res = pm.verify_pair_code_at(&pid, &bad, addr.ip(), t).unwrap();
+            assert_eq!(
+                res,
+                PairVerifyOutcome::BadCode {
+                    pair_invalidated: false,
+                    code_rotated: false,
+                    attempts_remaining: expected_rem,
+                    cooldown_secs: None,
+                }
+            );
+        }
+
+        // 5th attempt across new pair_id rotates code and starts 30s cooldown
+        let (_, pa5) = spake2_client_start(pm.code());
+        let (pid5, _, _) = pm
+            .begin_pair_at(
+                "dev-phone".into(),
+                "Pixel".into(),
+                &hex_encode(&pa5),
+                &hex_encode(&[5u8; 16]),
+                addr,
+                false,
+                t,
+            )
+            .unwrap();
+        t += Duration::from_secs(1);
+        let res5 = pm.verify_pair_code_at(&pid5, &bad, addr.ip(), t).unwrap();
+        assert_eq!(
+            res5,
+            PairVerifyOutcome::BadCode {
+                pair_invalidated: true,
+                code_rotated: true,
+                attempts_remaining: 0,
+                cooldown_secs: Some(30),
+            }
+        );
+
+        // After cooldown, verify that UDP PairVerify retry (when already moved to pending_approvals)
+        // is idempotent for matching proof/IP and does not charge failure or reject valid pairing.
+        t += Duration::from_secs(35);
+        let code = pm.code().to_string();
+        let (x, pa_ok) = spake2_client_start(&code);
+        let cnonce = [7u8; 16];
+        let (pid_ok, pb_hex, snonce_hex) = pm
+            .begin_pair_at(
+                "dev-phone".into(),
+                "Pixel".into(),
+                &hex_encode(&pa_ok),
+                &hex_encode(&cnonce),
+                addr,
+                false,
+                t,
+            )
+            .unwrap();
+        let cli = spake2_client_finish(
+            &code,
+            &x,
+            &pa_ok,
+            &hex_decode(&pb_hex).unwrap(),
+            "dev-phone",
+            "Pixel",
+            &cnonce,
+            &hex_decode(&snonce_hex).unwrap(),
+        )
+        .unwrap();
+        let good_proof_hex = hex_encode(&cli.client_proof);
+
+        t += Duration::from_secs(1);
+        let first = pm
+            .verify_pair_code_at(&pid_ok, &good_proof_hex, addr.ip(), t)
+            .unwrap();
+        assert_eq!(
+            first,
+            PairVerifyOutcome::Verified {
+                server_proof_hex: hex_encode(&cli.expected_server_proof)
+            }
+        );
+
+        // Retransmitted PairVerify from same IP with matching proof succeeds idempotently
+        t += Duration::from_secs(1);
+        let retry = pm
+            .verify_pair_code_at(&pid_ok, &good_proof_hex, addr.ip(), t)
+            .unwrap();
+        assert_eq!(retry, first);
+
+        // Wrong proof or wrong IP on already-pending pair_id is still rejected
+        let wrong_retry = pm
+            .verify_pair_code_at(&pid_ok, &bad, addr.ip(), t)
+            .unwrap();
+        assert_eq!(wrong_retry, PairVerifyOutcome::ExpiredOrUnknown);
+        assert_eq!(pm.pending_approvals().len(), 1);
     }
 }
