@@ -89,7 +89,25 @@ class SettingsStore(context: Context) {
             brand.isNotEmpty() && !model.startsWith(brand, ignoreCase = true) -> "$brand $model"
             else -> model
         }
-        return combined.take(40)
+        val cleaned = buildString(combined.length.coerceAtMost(40)) {
+            var prevSpace = true
+            for (ch in combined) {
+                if (Character.isISOControl(ch) || Character.getType(ch) == Character.FORMAT.toInt()) {
+                    continue
+                }
+                if (ch.isWhitespace()) {
+                    if (!prevSpace) {
+                        append(' ')
+                        prevSpace = true
+                    }
+                } else {
+                    append(ch)
+                    prevSpace = false
+                }
+                if (length >= 40) break
+            }
+        }.trim()
+        return cleaned.ifEmpty { "Android Phone" }
     }
 
     fun loadSessionKeyHex(hostKey: String): String? =

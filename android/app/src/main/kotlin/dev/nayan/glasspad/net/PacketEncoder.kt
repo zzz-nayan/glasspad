@@ -92,7 +92,10 @@ object PacketEncoder {
 
     fun encodeAuthFrame(json: JSONObject): ByteArray {
         val payload = json.toString().toByteArray(Charsets.UTF_8)
-        val len = payload.size.coerceAtMost(MAX_AUTH_JSON_LEN)
+        require(payload.size <= MAX_AUTH_JSON_LEN) {
+            "Auth JSON payload too large: ${payload.size} > $MAX_AUTH_JSON_LEN"
+        }
+        val len = payload.size
         val buf = ByteBuffer.allocate(6 + len).order(ByteOrder.LITTLE_ENDIAN)
         buf.put(0x47.toByte())
         buf.put(0x50.toByte())
@@ -111,7 +114,7 @@ object PacketEncoder {
             return null
         }
         val jsonLen = ((buf[4].toInt() and 0xFF) or ((buf[5].toInt() and 0xFF) shl 8))
-        if (jsonLen > MAX_AUTH_JSON_LEN || len < 6 + jsonLen) return null
+        if (jsonLen > MAX_AUTH_JSON_LEN || len != 6 + jsonLen) return null
         return runCatching {
             JSONObject(String(buf, 6, jsonLen, Charsets.UTF_8))
         }.getOrNull()
@@ -124,8 +127,10 @@ object PacketEncoder {
             return if (digits.length == 6) ParsedPairUri(null, null, digits) else null
         }
         return runCatching {
-            val uri = URI(trimmed)
-            val params = (uri.rawQuery ?: "").split("&").mapNotNull { kv ->
+            val qIdx = trimmed.indexOf('?')
+            if (qIdx < 0) return null
+            val rawQuery = trimmed.substring(qIdx + 1).substringBefore('#')
+            val params = rawQuery.split("&").mapNotNull { kv ->
                 val idx = kv.indexOf('=')
                 if (idx <= 0) null else kv.substring(0, idx) to kv.substring(idx + 1)
             }.toMap()
@@ -134,7 +139,7 @@ object PacketEncoder {
             val rawHost = params["host"]?.takeIf { it.isNotBlank() }
             val host = rawHost?.let {
                 runCatching { URLDecoder.decode(it, "UTF-8") }.getOrDefault(it)
-            }?.takeIf { it.isNotBlank() }
+            }?.trim()?.takeIf { it.isNotBlank() }
             val port = params["port"]?.toIntOrNull()?.takeIf { it in 1..65535 }
             ParsedPairUri(host, port, code)
         }.getOrNull()

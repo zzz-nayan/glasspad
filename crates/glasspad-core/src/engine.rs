@@ -19,8 +19,9 @@ use crate::net::{ClientAddr, NetConfig, NetEvent, NetHandle, TransportKind};
 use crate::protocol::{encode_auth_frame, AuthControlMsg, ControlPacket};
 use crate::security::{
     compute_auth_hmac, hex_decode, hex_encode, now_unix_secs, random_nonce_16, random_session_id,
-    verify_auth_hmac, PairPollResolution, PairingManager, PendingApprovalInfo, SecurityError,
-    SecurityMode, SessionCipher, TrustDuration, TrustStore, TrustedDeviceInfo,
+    sanitize_device_name, validate_device_id, verify_auth_hmac, PairPollResolution,
+    PairVerifyOutcome, PairingManager, PendingApprovalInfo, SecurityError, SecurityMode,
+    SessionCipher, TrustDuration, TrustStore, TrustedDeviceInfo,
 };
 
 #[derive(Debug, Error)]
@@ -68,6 +69,8 @@ pub struct SecuritySnapshot {
     pub connected_device_name: Option<String>,
 }
 
+const MAX_PENDING_AUTH: usize = 64;
+
 struct PendingAuthChallenge {
     device_name: String,
     key: [u8; 32],
@@ -75,7 +78,7 @@ struct PendingAuthChallenge {
     expires_at_unix: Option<u64>,
     client_nonce: Vec<u8>,
     server_nonce: [u8; 16],
-    created_at_unix: u64,
+    created_at: Instant,
 }
 
 struct SecurityRuntime {
@@ -375,7 +378,14 @@ impl CoreEngine {
                     last_hint = None;
                     mouse_rem_x = 0.0;
                     mouse_rem_y = 0.0;
-                    worker_net.clear_active_session();
+                    if let Some(dev_id) = worker_net.clear_active_session() {
+                        if let Ok(mut sec) = worker_security.lock() {
+                            if matches!(sec.store.get(&dev_id), Some(d) if d.duration == TrustDuration::Once)
+                            {
+                                sec.store.remove_once_devices();
+                            }
+                        }
+                    }
                     let neutral = CanonicalState::default();
                     let _ = backend.submit(&neutral);
                     if let Ok(mut snap) = worker_snapshot.lock() {
@@ -436,18 +446,26 @@ impl CoreEngine {
     }
 
     pub fn set_security_mode(&self, mode: SecurityMode) -> Result<(), EngineError> {
-        let now = now_unix_secs();
-        if let Ok(mut sec) = self.security.lock() {
+        let prev_mode = {
+            let Ok(mut sec) = self.security.lock() else {
+                return Ok(());
+            };
+            let prev = sec.store.mode();
             sec.store.set_mode(mode)?;
             if mode == SecurityMode::Encrypted {
-                sec.pairing.ensure_fresh_code(now);
+                sec.pairing.ensure_fresh_code();
             } else {
                 sec.pending_auth.clear();
                 sec.pairing.clear_pending();
             }
-        }
+            if prev != mode {
+                sec.pending_auth.clear();
+                sec.store.remove_once_devices();
+            }
+            prev
+        };
         self.net.set_encrypted_mode(mode == SecurityMode::Encrypted);
-        if mode == SecurityMode::Encrypted {
+        if prev_mode != mode {
             if let Ok(mut snap) = self.snapshot.lock() {
                 snap.connected = false;
                 snap.client = None;
@@ -457,10 +475,16 @@ impl CoreEngine {
         Ok(())
     }
 
+    pub fn trust_store_error(&self) -> Option<String> {
+        self.security
+            .lock()
+            .ok()
+            .and_then(|sec| sec.store.load_error().map(str::to_string))
+    }
+
     pub fn rotate_pairing_code(&self) -> String {
-        let now = now_unix_secs();
         if let Ok(mut sec) = self.security.lock() {
-            sec.pairing.rotate_code(now).to_string()
+            sec.pairing.rotate_code().to_string()
         } else {
             String::new()
         }
@@ -498,12 +522,21 @@ impl CoreEngine {
                     session_id,
                     duration,
                     expires_at_unix,
+                    server_proof_hex: pending.server_proof_hex.clone(),
                 },
-                now,
             );
             (pending, session_id, expires_at_unix)
         };
 
+        let server_proof_hex = pending.server_proof_hex.clone();
+        let client = ClientAddr {
+            addr: pending.remote_addr,
+            transport: if pending.is_tcp {
+                TransportKind::Tcp
+            } else {
+                TransportKind::Udp
+            },
+        };
         let cipher = SessionCipher::new(
             session_id,
             pending.device_id,
@@ -512,7 +545,7 @@ impl CoreEngine {
             duration,
             expires_at_unix,
         );
-        self.net.install_session(cipher);
+        self.net.install_session_for_client(cipher, Some(client));
 
         let reply = AuthControlMsg::PairResult {
             pair_id: pair_id.to_string(),
@@ -520,17 +553,10 @@ impl CoreEngine {
             session_id: Some(session_id),
             duration_label: Some(duration.label()),
             expires_at_unix,
+            server_proof_hex: Some(server_proof_hex),
             reason: None,
         };
         if let Ok(frame) = encode_auth_frame(&reply) {
-            let client = ClientAddr {
-                addr: pending.remote_addr,
-                transport: if pending.is_tcp {
-                    TransportKind::Tcp
-                } else {
-                    TransportKind::Udp
-                },
-            };
             self.net.send_to_client(client, &frame);
         }
 
@@ -538,7 +564,6 @@ impl CoreEngine {
     }
 
     pub fn deny_pending_device(&self, pair_id: &str) -> bool {
-        let now = now_unix_secs();
         let pending = {
             let Ok(mut sec) = self.security.lock() else {
                 return false;
@@ -547,7 +572,7 @@ impl CoreEngine {
                 return false;
             };
             sec.pairing
-                .record_outcome(pair_id.to_string(), PairPollResolution::Denied, now);
+                .record_outcome(pair_id.to_string(), PairPollResolution::Denied);
             pending
         };
 
@@ -557,6 +582,7 @@ impl CoreEngine {
             session_id: None,
             duration_label: None,
             expires_at_unix: None,
+            server_proof_hex: None,
             reason: Some("Connection denied on PC".to_string()),
         };
         if let Ok(frame) = encode_auth_frame(&reply) {
@@ -632,14 +658,14 @@ impl CoreEngine {
         let connected_device_id = self.net.active_session_device_id();
 
         if let Ok(mut sec) = self.security.lock() {
-            sec.pairing.ensure_fresh_code(now);
-            sec.pairing.prune(now);
+            sec.pairing.ensure_fresh_code();
+            sec.pairing.prune();
             if sec.host_ip.is_none() {
                 sec.host_ip = detect_lan_ipv4().map(|ip| ip.to_string());
             }
             let mode = sec.store.mode();
             let pairing_code = sec.pairing.code().to_string();
-            let code_expires_in_secs = sec.pairing.code_expires_in_secs(now);
+            let code_expires_in_secs = sec.pairing.code_expires_in_secs();
             let host_ip = sec.host_ip.clone();
             let port = sec.udp_port;
             let pair_uri = sec.pairing.pair_uri(host_ip.as_deref(), port);
@@ -678,9 +704,8 @@ impl CoreEngine {
     }
 
     pub fn pair_terminal_qr(&self) -> (String, String, String) {
-        let now = now_unix_secs();
         if let Ok(mut sec) = self.security.lock() {
-            sec.pairing.ensure_fresh_code(now);
+            sec.pairing.ensure_fresh_code();
             let code = sec.pairing.code().to_string();
             let host = sec.host_ip.clone();
             let port = sec.udp_port;
@@ -880,12 +905,14 @@ fn process_net_event(
             *connected_client = Some(client);
             *timed_out = false;
         }
-        NetEvent::ClientTimedOut(_) => {
+        NetEvent::ClientTimedOut(_) | NetEvent::ClientDisconnected => {
             *latest_input = None;
             *last_touch = None;
             *last_imu = None;
             *last_paddles = 0;
             *ext_updated = false;
+            *imu_updated = false;
+            *connected_client = None;
             *timed_out = true;
         }
     }
@@ -909,6 +936,7 @@ fn free_pair_mode(pair_id: String) -> AuthControlMsg {
         session_id: None,
         duration_label: None,
         expires_at_unix: None,
+        server_proof_hex: None,
         reason: Some("PC is in Free mode; connecting without pairing".to_string()),
     }
 }
@@ -920,12 +948,13 @@ fn handle_auth_control(
     security: &Arc<Mutex<SecurityRuntime>>,
 ) {
     let now = now_unix_secs();
+    let mono_now = Instant::now();
     let reply: Option<AuthControlMsg> = {
         let Ok(mut sec) = security.lock() else {
             return;
         };
         sec.pending_auth
-            .retain(|_, v| now.saturating_sub(v.created_at_unix) <= 60);
+            .retain(|_, v| mono_now.saturating_duration_since(v.created_at) <= Duration::from_secs(60));
 
         match msg {
             AuthControlMsg::AuthHello {
@@ -935,7 +964,16 @@ fn handle_auth_control(
             } => {
                 if sec.store.mode() == SecurityMode::Free {
                     Some(free_auth_ok())
+                } else if validate_device_id(&device_id).is_err() {
+                    Some(AuthControlMsg::AuthChallenge {
+                        mode: "encrypted".to_string(),
+                        status: "pair_required".to_string(),
+                        server_nonce_hex: None,
+                        server_proof_hex: None,
+                        reason: Some("Invalid device id".to_string()),
+                    })
                 } else {
+                    let safe_name = sanitize_device_name(&device_name);
                     let allowed = sec
                         .store
                         .get_allowed(&device_id, now)
@@ -948,28 +986,50 @@ fn handle_auth_control(
                     if let (Some((key, duration, expires_at_unix)), Ok(client_nonce)) =
                         (allowed, hex_decode(&client_nonce_hex))
                     {
-                        let server_nonce = random_nonce_16();
-                        let server_proof =
-                            compute_auth_hmac(&key, b"glasspad-srv", &client_nonce, &server_nonce);
-                        sec.pending_auth.insert(
-                            device_id,
-                            PendingAuthChallenge {
-                                device_name,
-                                key,
-                                duration,
-                                expires_at_unix,
-                                client_nonce,
-                                server_nonce,
-                                created_at_unix: now,
-                            },
-                        );
-                        Some(AuthControlMsg::AuthChallenge {
-                            mode: "encrypted".to_string(),
-                            status: "verify".to_string(),
-                            server_nonce_hex: Some(hex_encode(&server_nonce)),
-                            server_proof_hex: Some(hex_encode(&server_proof)),
-                            reason: None,
-                        })
+                        if client_nonce.len() < 8 || client_nonce.len() > 64 {
+                            Some(AuthControlMsg::AuthChallenge {
+                                mode: "encrypted".to_string(),
+                                status: "pair_required".to_string(),
+                                server_nonce_hex: None,
+                                server_proof_hex: None,
+                                reason: Some("Invalid client nonce".to_string()),
+                            })
+                        } else {
+                            if sec.pending_auth.len() >= MAX_PENDING_AUTH
+                                && !sec.pending_auth.contains_key(&device_id)
+                            {
+                                if let Some(oldest_id) = sec
+                                    .pending_auth
+                                    .iter()
+                                    .min_by_key(|(_, v)| v.created_at)
+                                    .map(|(k, _)| k.clone())
+                                {
+                                    sec.pending_auth.remove(&oldest_id);
+                                }
+                            }
+                            let server_nonce = random_nonce_16();
+                            let server_proof =
+                                compute_auth_hmac(&key, b"glasspad-srv", &client_nonce, &server_nonce);
+                            sec.pending_auth.insert(
+                                device_id,
+                                PendingAuthChallenge {
+                                    device_name: safe_name,
+                                    key,
+                                    duration,
+                                    expires_at_unix,
+                                    client_nonce,
+                                    server_nonce,
+                                    created_at: mono_now,
+                                },
+                            );
+                            Some(AuthControlMsg::AuthChallenge {
+                                mode: "encrypted".to_string(),
+                                status: "verify".to_string(),
+                                server_nonce_hex: Some(hex_encode(&server_nonce)),
+                                server_proof_hex: Some(hex_encode(&server_proof)),
+                                reason: None,
+                            })
+                        }
                     } else {
                         let reason = match sec.store.get(&device_id) {
                             Some(d) if !d.enabled => "Device trust disabled on PC",
@@ -1019,7 +1079,7 @@ fn handle_auth_control(
                                 entry.duration,
                                 entry.expires_at_unix,
                             );
-                            net.install_session(cipher);
+                            net.install_session_for_client(cipher, Some(client));
                             Some(AuthControlMsg::AuthResult {
                                 status: "ok".to_string(),
                                 mode: "encrypted".to_string(),
@@ -1049,14 +1109,14 @@ fn handle_auth_control(
                 if sec.store.mode() == SecurityMode::Free {
                     Some(free_pair_mode(String::new()))
                 } else {
-                    match sec.pairing.begin_pair(
+                    match sec.pairing.begin_pair_at(
                         device_id,
                         device_name,
                         &client_pub_hex,
                         &client_nonce_hex,
                         client.addr,
                         client.transport == TransportKind::Tcp,
-                        now,
+                        mono_now,
                     ) {
                         Ok((pair_id, server_pub_hex, server_nonce_hex)) => {
                             Some(AuthControlMsg::PairChallenge {
@@ -1071,6 +1131,7 @@ fn handle_auth_control(
                             session_id: None,
                             duration_label: None,
                             expires_at_unix: None,
+                            server_proof_hex: None,
                             reason: Some(err.to_string()),
                         }),
                     }
@@ -1080,22 +1141,74 @@ fn handle_auth_control(
                 if sec.store.mode() == SecurityMode::Free {
                     Some(free_pair_mode(pair_id))
                 } else {
-                    match sec.pairing.verify_pair_code(&pair_id, &proof_hex, now) {
-                        Ok(true) => Some(AuthControlMsg::PairResult {
+                    match sec.pairing.verify_pair_code_at(
+                        &pair_id,
+                        &proof_hex,
+                        client.addr.ip(),
+                        mono_now,
+                    ) {
+                        Ok(PairVerifyOutcome::Verified { server_proof_hex }) => {
+                            Some(AuthControlMsg::PairResult {
+                                pair_id,
+                                status: "pending_approval".to_string(),
+                                session_id: None,
+                                duration_label: None,
+                                expires_at_unix: None,
+                                server_proof_hex: Some(server_proof_hex),
+                                reason: None,
+                            })
+                        }
+                        Ok(PairVerifyOutcome::BadCode {
+                            pair_invalidated,
+                            attempts_remaining,
+                            cooldown_secs,
+                            ..
+                        }) => {
+                            let reason = if let Some(secs) = cooldown_secs {
+                                format!(
+                                    "Too many failed pairing attempts; code rotated. Try again in {secs}s."
+                                )
+                            } else if pair_invalidated {
+                                "Too many invalid attempts; pairing code rotated.".to_string()
+                            } else {
+                                format!(
+                                    "Invalid or expired pairing code ({attempts_remaining} attempts left)"
+                                )
+                            };
+                            Some(AuthControlMsg::PairResult {
+                                pair_id,
+                                status: "bad_code".to_string(),
+                                session_id: None,
+                                duration_label: None,
+                                expires_at_unix: None,
+                                server_proof_hex: None,
+                                reason: Some(reason),
+                            })
+                        }
+                        Ok(PairVerifyOutcome::RateLimited { retry_after_secs }) => {
+                            Some(AuthControlMsg::PairResult {
+                                pair_id,
+                                status: "error".to_string(),
+                                session_id: None,
+                                duration_label: None,
+                                expires_at_unix: None,
+                                server_proof_hex: None,
+                                reason: Some(format!(
+                                    "Too many failed pairing attempts; try again in {retry_after_secs}s."
+                                )),
+                            })
+                        }
+                        Ok(PairVerifyOutcome::ExpiredOrUnknown) => Some(AuthControlMsg::PairResult {
                             pair_id,
-                            status: "pending_approval".to_string(),
+                            status: "expired".to_string(),
                             session_id: None,
                             duration_label: None,
                             expires_at_unix: None,
-                            reason: None,
-                        }),
-                        Ok(false) => Some(AuthControlMsg::PairResult {
-                            pair_id,
-                            status: "bad_code".to_string(),
-                            session_id: None,
-                            duration_label: None,
-                            expires_at_unix: None,
-                            reason: Some("Invalid or expired pairing code".to_string()),
+                            server_proof_hex: None,
+                            reason: Some(
+                                "Pairing session expired or invalidated; please start pairing again"
+                                    .to_string(),
+                            ),
                         }),
                         Err(err) => Some(AuthControlMsg::PairResult {
                             pair_id,
@@ -1103,6 +1216,7 @@ fn handle_auth_control(
                             session_id: None,
                             duration_label: None,
                             expires_at_unix: None,
+                            server_proof_hex: None,
                             reason: Some(err.to_string()),
                         }),
                     }
@@ -1112,14 +1226,15 @@ fn handle_auth_control(
                 if sec.store.mode() == SecurityMode::Free {
                     Some(free_pair_mode(pair_id))
                 } else {
-                    match sec.pairing.poll_status(&pair_id, now) {
-                        Some(PairPollResolution::PendingApproval) => {
+                    match sec.pairing.poll_status_at(&pair_id, mono_now) {
+                        Some(PairPollResolution::PendingApproval { server_proof_hex }) => {
                             Some(AuthControlMsg::PairResult {
                                 pair_id,
                                 status: "pending_approval".to_string(),
                                 session_id: None,
                                 duration_label: None,
                                 expires_at_unix: None,
+                                server_proof_hex: Some(server_proof_hex),
                                 reason: None,
                             })
                         }
@@ -1127,12 +1242,14 @@ fn handle_auth_control(
                             session_id,
                             duration,
                             expires_at_unix,
+                            server_proof_hex,
                         }) => Some(AuthControlMsg::PairResult {
                             pair_id,
                             status: "approved".to_string(),
                             session_id: Some(session_id),
                             duration_label: Some(duration.label()),
                             expires_at_unix,
+                            server_proof_hex: Some(server_proof_hex),
                             reason: None,
                         }),
                         Some(PairPollResolution::Denied) => Some(AuthControlMsg::PairResult {
@@ -1141,6 +1258,7 @@ fn handle_auth_control(
                             session_id: None,
                             duration_label: None,
                             expires_at_unix: None,
+                            server_proof_hex: None,
                             reason: Some("Connection denied on PC".to_string()),
                         }),
                         None => Some(AuthControlMsg::PairResult {
@@ -1149,6 +1267,7 @@ fn handle_auth_control(
                             session_id: None,
                             duration_label: None,
                             expires_at_unix: None,
+                            server_proof_hex: None,
                             reason: Some("Pairing request expired".to_string()),
                         }),
                     }
@@ -1191,11 +1310,9 @@ mod tests {
     use crate::input::CanonicalButton;
     use crate::protocol::{encode_handshake, parse_auth_frame, InputPacket, RUMBLE_MAGIC};
     use crate::security::{
-        compute_pair_code_hmac, decrypt_with_key, derive_session_key, encrypt_with_key,
-        fill_random, parse_encrypted_header, DIR_PC_TO_PHONE, DIR_PHONE_TO_PC, ENC_HEADER_LEN,
+        decrypt_with_key, encrypt_with_key, parse_encrypted_header, spake2_client_finish,
+        spake2_client_start, DIR_PC_TO_PHONE, DIR_PHONE_TO_PC, ENC_HEADER_LEN,
     };
-    use p256::ecdh::EphemeralSecret;
-    use p256::PublicKey;
     use std::io::{Read, Write};
     use std::net::{TcpStream, UdpSocket};
 
@@ -1326,18 +1443,6 @@ mod tests {
         drop(engine);
     }
 
-    struct TestRng;
-    impl p256::elliptic_curve::rand_core::RngCore for TestRng {
-        fn next_u32(&mut self) -> u32 { 0 }
-        fn next_u64(&mut self) -> u64 { 0 }
-        fn fill_bytes(&mut self, dest: &mut [u8]) { fill_random(dest); }
-        fn try_fill_bytes(&mut self, dest: &mut [u8]) -> Result<(), p256::elliptic_curve::rand_core::Error> {
-            fill_random(dest);
-            Ok(())
-        }
-    }
-    impl p256::elliptic_curve::rand_core::CryptoRng for TestRng {}
-
     #[test]
     fn encrypted_mode_blocks_unauthenticated_pairs_and_enforces_once_and_always() {
         let trust_file = std::env::temp_dir().join(format!(
@@ -1379,16 +1484,22 @@ mod tests {
         thread::sleep(Duration::from_millis(60));
         assert!(mock_probe.last_state().is_none());
 
-        // 2. Pair using ECDH + 6-digit code
+        // Drain any unauthenticated disconnect notification sent by PC
+        let mut drain_buf = [0u8; 2048];
+        phone.set_read_timeout(Some(Duration::from_millis(50))).unwrap();
+        while phone.recv_from(&mut drain_buf).is_ok() {}
+        phone.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+
+        // 2. Pair using SPAKE2 + 6-digit code
         let mut rbuf = [0u8; 2048];
         let sec_snap = engine.security_snapshot();
-        let client_secret = EphemeralSecret::random(&mut TestRng);
-        let client_pub_hex = hex_encode(client_secret.public_key().to_sec1_bytes().as_ref());
+        let (x, client_pub_bytes) = spake2_client_start(&sec_snap.pairing_code);
+        let client_pub_hex = hex_encode(&client_pub_bytes);
         let client_nonce = random_nonce_16();
 
         let init = encode_auth_frame(&AuthControlMsg::PairInit {
             device_id: "phone-abc".into(),
-            device_name: "IQOO Test".into(),
+            device_name: "IQOO\x1b[31m\n Test".into(),
             client_pub_hex,
             client_nonce_hex: hex_encode(&client_nonce),
         })
@@ -1405,22 +1516,24 @@ mod tests {
             panic!("expected PairChallenge");
         };
 
-        let srv_pub = PublicKey::from_sec1_bytes(&hex_decode(&server_pub_hex).unwrap()).unwrap();
+        let srv_pub = hex_decode(&server_pub_hex).unwrap();
         let srv_nonce = hex_decode(&server_nonce_hex).unwrap();
-        let shared_secret: [u8; 32] = (*client_secret.diffie_hellman(&srv_pub).raw_secret_bytes()).into();
-        let session_key = derive_session_key(&shared_secret, &client_nonce, &srv_nonce);
-
-        let proof = compute_pair_code_hmac(
+        let cli_out = spake2_client_finish(
             &sec_snap.pairing_code,
-            &shared_secret,
+            &x,
+            &client_pub_bytes,
+            &srv_pub,
+            "phone-abc",
+            "IQOO\x1b[31m\n Test",
             &client_nonce,
             &srv_nonce,
-            "phone-abc",
-            "IQOO Test",
-        );
+        )
+        .unwrap();
+        let session_key = cli_out.session_key;
+
         let verify = encode_auth_frame(&AuthControlMsg::PairVerify {
             pair_id: pair_id.clone(),
-            proof_hex: hex_encode(&proof),
+            proof_hex: hex_encode(&cli_out.client_proof),
         })
         .unwrap();
         phone.send_to(&verify, udp_addr).unwrap();
@@ -1428,9 +1541,15 @@ mod tests {
         let (n, _) = phone.recv_from(&mut rbuf).unwrap();
         assert!(matches!(
             parse_auth_frame(&rbuf[..n]).unwrap(),
-            AuthControlMsg::PairResult { status, .. } if status == "pending_approval"
+            AuthControlMsg::PairResult {
+                status,
+                server_proof_hex: Some(sp),
+                ..
+            } if status == "pending_approval" && sp == hex_encode(&cli_out.expected_server_proof)
         ));
-        assert_eq!(engine.security_snapshot().pending_approvals.len(), 1);
+        let approvals = engine.security_snapshot().pending_approvals;
+        assert_eq!(approvals.len(), 1);
+        assert_eq!(approvals[0].device_name, "IQOO Test");
 
         // 3. Approve as Once -> client receives approved + can send encrypted DS + receive encrypted rumble
         assert!(engine
@@ -1438,12 +1557,19 @@ mod tests {
             .unwrap());
         let (n, _) = phone.recv_from(&mut rbuf).unwrap();
         let AuthControlMsg::PairResult {
-            status, session_id, ..
+            status,
+            session_id,
+            server_proof_hex,
+            ..
         } = parse_auth_frame(&rbuf[..n]).unwrap()
         else {
             panic!("expected approved PairResult");
         };
         assert_eq!(status, "approved");
+        assert_eq!(
+            server_proof_hex.as_deref(),
+            Some(hex_encode(&cli_out.expected_server_proof).as_str())
+        );
         let sid = session_id.unwrap();
 
         let ds = InputPacket {
@@ -1491,6 +1617,285 @@ mod tests {
             parse_auth_frame(&rbuf[..n]).unwrap(),
             AuthControlMsg::AuthChallenge { status, .. } if status == "pair_required"
         ));
+
+        drop(engine);
+        let _ = std::fs::remove_file(trust_file);
+    }
+
+    #[test]
+    fn switching_free_to_encrypted_disconnects_active_udp_and_tcp_clients_and_centers_backend() {
+        let trust_file = std::env::temp_dir().join(format!(
+            "glasspad_mode_switch_test_{}.json",
+            random_session_id()
+        ));
+        let net_cfg = NetConfig {
+            udp_bind: SocketAddr::from(([127, 0, 0, 1], 0)),
+            tcp_bind: SocketAddr::from(([127, 0, 0, 1], 0)),
+            discovery_port: None,
+            idle_timeout: Duration::from_secs(5),
+        };
+        let (net, event_rx) = NetHandle::start(net_cfg).expect("bind");
+        let udp_addr = net.udp_local_addr();
+        let tcp_addr = net.tcp_local_addr();
+        let mock = MockBackend::new(TargetKind::XboxSeries);
+        let mock_probe = mock.clone();
+        let engine = CoreEngine::start_with_factory_and_trust(
+            net,
+            event_rx,
+            Box::new(mock),
+            None,
+            TargetPolicy::Fixed(TargetKind::XboxSeries),
+            MappingProfile::default(),
+            trust_file.clone(),
+        );
+
+        // 1. Connect UDP phone in Free mode holding button South and stick full right
+        let phone_udp = UdpSocket::bind("127.0.0.1:0").unwrap();
+        phone_udp
+            .set_read_timeout(Some(Duration::from_secs(1)))
+            .unwrap();
+        let pkt = InputPacket {
+            buttons: CanonicalButton::South.mask() as u16,
+            lx: 32767,
+            sequence: 1,
+            ..Default::default()
+        };
+        phone_udp.send_to(&pkt.to_bytes(), udp_addr).unwrap();
+        thread::sleep(Duration::from_millis(60));
+        assert!(engine.snapshot().connected);
+        assert!(mock_probe.last_state().unwrap().is_pressed(CanonicalButton::South));
+
+        // Switch PC from Free -> Encrypted! Active UDP client MUST disconnect,
+        // receive disconnect notification, and virtual controller must reset to neutral.
+        engine.set_security_mode(SecurityMode::Encrypted).unwrap();
+        thread::sleep(Duration::from_millis(80));
+
+        let snap = engine.snapshot();
+        assert!(!snap.connected);
+        assert!(snap.client.is_none());
+        assert_eq!(snap.latest_state, CanonicalState::default());
+        assert_eq!(mock_probe.last_state().unwrap(), CanonicalState::default());
+
+        let mut ubuf = [0u8; 1024];
+        let (un, _) = phone_udp.recv_from(&mut ubuf).unwrap();
+        assert!(matches!(
+            parse_auth_frame(&ubuf[..un]).unwrap(),
+            AuthControlMsg::AuthResult { status, mode, .. } if status == "disconnected" && mode == "encrypted"
+        ));
+        phone_udp
+            .set_read_timeout(Some(Duration::from_millis(40)))
+            .unwrap();
+        while phone_udp.recv_from(&mut ubuf).is_ok() {}
+        phone_udp
+            .set_read_timeout(Some(Duration::from_secs(1)))
+            .unwrap();
+
+        // 2. Switch back to Free, connect a TCP client holding East, then switch Free -> Encrypted!
+        engine.set_security_mode(SecurityMode::Free).unwrap();
+        let mut phone_tcp = TcpStream::connect(tcp_addr).unwrap();
+        phone_tcp.set_nodelay(true).unwrap();
+        phone_tcp
+            .set_read_timeout(Some(Duration::from_secs(1)))
+            .unwrap();
+        let hello = encode_auth_frame(&AuthControlMsg::AuthHello {
+            device_id: "tcp-free-1".into(),
+            device_name: "USB Phone".into(),
+            client_nonce_hex: hex_encode(&random_nonce_16()),
+        })
+        .unwrap();
+        phone_tcp.write_all(&hello).unwrap();
+        let mut tbuf = [0u8; 1024];
+        let tn = phone_tcp.read(&mut tbuf).unwrap();
+        assert!(matches!(
+            parse_auth_frame(&tbuf[..tn]).unwrap(),
+            AuthControlMsg::AuthResult { status, mode, .. } if status == "ok" && mode == "free"
+        ));
+        let pkt_tcp = InputPacket {
+            buttons: CanonicalButton::East.mask() as u16,
+            lx: -20000,
+            sequence: 1,
+            ..Default::default()
+        };
+        phone_tcp.write_all(&pkt_tcp.to_bytes()).unwrap();
+        thread::sleep(Duration::from_millis(60));
+        assert!(engine.snapshot().connected);
+        assert!(mock_probe.last_state().unwrap().is_pressed(CanonicalButton::East));
+
+        // Switch Free -> Encrypted again -> TCP client disconnects, receives notice, hits EOF, backend neutral!
+        engine.set_security_mode(SecurityMode::Encrypted).unwrap();
+        thread::sleep(Duration::from_millis(80));
+
+        let snap2 = engine.snapshot();
+        assert!(!snap2.connected);
+        assert!(snap2.client.is_none());
+        assert_eq!(snap2.latest_state, CanonicalState::default());
+        assert_eq!(mock_probe.last_state().unwrap(), CanonicalState::default());
+
+        let mut tcp_saw_disconnect = false;
+        let mut tcp_saw_eof = false;
+        for _ in 0..4 {
+            match phone_tcp.read(&mut tbuf) {
+                Ok(0) => {
+                    tcp_saw_eof = true;
+                    break;
+                }
+                Ok(n) => {
+                    if let Ok(AuthControlMsg::AuthResult { status, mode, .. }) =
+                        parse_auth_frame(&tbuf[..n])
+                    {
+                        if status == "disconnected" && mode == "encrypted" {
+                            tcp_saw_disconnect = true;
+                        }
+                    }
+                }
+                Err(_) => {
+                    tcp_saw_eof = true;
+                    break;
+                }
+            }
+        }
+        assert!(tcp_saw_disconnect, "expected TCP disconnect auth frame");
+        assert!(tcp_saw_eof, "expected TCP connection to be closed by PC");
+
+        // 3. Also test Encrypted -> Free mode switch disconnects an active encrypted session
+        //    and tombstones the session so delayed/subsequent encrypted frames receive an
+        //    encrypted disconnect frame rather than being silently dropped.
+        let code = engine.security_snapshot().pairing_code;
+        let (x, pa) = spake2_client_start(&code);
+        let cnonce = random_nonce_16();
+        let init = encode_auth_frame(&AuthControlMsg::PairInit {
+            device_id: "phone-enc-switch".into(),
+            device_name: "Pixel".into(),
+            client_pub_hex: hex_encode(&pa),
+            client_nonce_hex: hex_encode(&cnonce),
+        })
+        .unwrap();
+        phone_udp.send_to(&init, udp_addr).unwrap();
+        let (un, _) = phone_udp.recv_from(&mut ubuf).unwrap();
+        let AuthControlMsg::PairChallenge {
+            pair_id,
+            server_pub_hex,
+            server_nonce_hex,
+        } = parse_auth_frame(&ubuf[..un]).unwrap()
+        else {
+            panic!("expected PairChallenge");
+        };
+        let cli = spake2_client_finish(
+            &code,
+            &x,
+            &pa,
+            &hex_decode(&server_pub_hex).unwrap(),
+            "phone-enc-switch",
+            "Pixel",
+            &cnonce,
+            &hex_decode(&server_nonce_hex).unwrap(),
+        )
+        .unwrap();
+        let verify = encode_auth_frame(&AuthControlMsg::PairVerify {
+            pair_id: pair_id.clone(),
+            proof_hex: hex_encode(&cli.client_proof),
+        })
+        .unwrap();
+        phone_udp.send_to(&verify, udp_addr).unwrap();
+        let (un, _) = phone_udp.recv_from(&mut ubuf).unwrap();
+        assert!(matches!(
+            parse_auth_frame(&ubuf[..un]).unwrap(),
+            AuthControlMsg::PairResult { status, .. } if status == "pending_approval"
+        ));
+        engine
+            .approve_pending_device(&pair_id, TrustDuration::Always)
+            .unwrap();
+        let (un, _) = phone_udp.recv_from(&mut ubuf).unwrap();
+        let AuthControlMsg::PairResult { session_id, .. } = parse_auth_frame(&ubuf[..un]).unwrap()
+        else {
+            panic!("expected approved PairResult");
+        };
+        let sid = session_id.unwrap();
+        let enc_ds = encrypt_with_key(
+            &cli.session_key,
+            sid,
+            1,
+            DIR_PHONE_TO_PC,
+            &InputPacket {
+                buttons: CanonicalButton::North.mask() as u16,
+                sequence: 1,
+                ..Default::default()
+            }
+            .to_bytes(),
+        )
+        .unwrap();
+        phone_udp.send_to(&enc_ds, udp_addr).unwrap();
+        thread::sleep(Duration::from_millis(60));
+        assert!(engine.snapshot().connected);
+        assert!(mock_probe.last_state().unwrap().is_pressed(CanonicalButton::North));
+
+        engine.set_security_mode(SecurityMode::Free).unwrap();
+        thread::sleep(Duration::from_millis(80));
+        assert!(!engine.snapshot().connected);
+        assert_eq!(mock_probe.last_state().unwrap(), CanonicalState::default());
+
+        // Drain initial encrypted disconnect notices.
+        phone_udp
+            .set_read_timeout(Some(Duration::from_millis(120)))
+            .unwrap();
+        let mut saw_enc_disc = false;
+        while let Ok((n, _)) = phone_udp.recv_from(&mut ubuf) {
+            if let Ok(hdr) = parse_encrypted_header(&ubuf[..n]) {
+                if let Ok(pt) = decrypt_with_key(
+                    &cli.session_key,
+                    sid,
+                    hdr.counter,
+                    DIR_PC_TO_PHONE,
+                    &ubuf[..ENC_HEADER_LEN],
+                    &ubuf[ENC_HEADER_LEN..ENC_HEADER_LEN + hdr.cipher_len],
+                ) {
+                    if matches!(
+                        parse_auth_frame(&pt),
+                        Ok(AuthControlMsg::AuthResult { status, mode, .. }) if status == "disconnected" && mode == "free"
+                    ) {
+                        saw_enc_disc = true;
+                    }
+                }
+            }
+        }
+        assert!(saw_enc_disc, "expected encrypted disconnect notice on Encrypted->Free switch");
+
+        // Even after missing/draining initial notices, sending another stale GE frame still gets
+        // an encrypted disconnect notice via tombstone and does NOT actuate inputs.
+        thread::sleep(Duration::from_millis(520));
+        let enc_ds2 = encrypt_with_key(
+            &cli.session_key,
+            sid,
+            2,
+            DIR_PHONE_TO_PC,
+            &InputPacket {
+                buttons: CanonicalButton::South.mask() as u16,
+                sequence: 2,
+                ..Default::default()
+            }
+            .to_bytes(),
+        )
+        .unwrap();
+        phone_udp.send_to(&enc_ds2, udp_addr).unwrap();
+        phone_udp
+            .set_read_timeout(Some(Duration::from_secs(1)))
+            .unwrap();
+        let (n, _) = phone_udp.recv_from(&mut ubuf).unwrap();
+        let hdr = parse_encrypted_header(&ubuf[..n]).unwrap();
+        let pt = decrypt_with_key(
+            &cli.session_key,
+            sid,
+            hdr.counter,
+            DIR_PC_TO_PHONE,
+            &ubuf[..ENC_HEADER_LEN],
+            &ubuf[ENC_HEADER_LEN..ENC_HEADER_LEN + hdr.cipher_len],
+        )
+        .unwrap();
+        assert!(matches!(
+            parse_auth_frame(&pt),
+            Ok(AuthControlMsg::AuthResult { status, mode, .. }) if status == "disconnected" && mode == "free"
+        ));
+        assert_eq!(mock_probe.last_state().unwrap(), CanonicalState::default());
 
         drop(engine);
         let _ = std::fs::remove_file(trust_file);
@@ -1645,6 +2050,198 @@ mod tests {
 
         drop(active_tcp);
         drop(_stale_tcp);
+        drop(engine);
+    }
+
+    #[test]
+    fn redundant_set_security_mode_keeps_encrypted_session_and_revoke_disconnects_it() {
+        let trust_file = std::env::temp_dir().join(format!(
+            "glasspad_revoke_disc_test_{}.json",
+            random_session_id()
+        ));
+        let net_cfg = NetConfig {
+            udp_bind: SocketAddr::from(([127, 0, 0, 1], 0)),
+            tcp_bind: SocketAddr::from(([127, 0, 0, 1], 0)),
+            discovery_port: None,
+            idle_timeout: Duration::from_secs(5),
+        };
+        let (net, event_rx) = NetHandle::start(net_cfg).expect("bind");
+        let udp_addr = net.udp_local_addr();
+        let mock = MockBackend::new(TargetKind::XboxSeries);
+        let mock_probe = mock.clone();
+        let engine = CoreEngine::start_with_factory_and_trust(
+            net,
+            event_rx,
+            Box::new(mock),
+            None,
+            TargetPolicy::Fixed(TargetKind::XboxSeries),
+            MappingProfile::default(),
+            trust_file.clone(),
+        );
+        engine.set_security_mode(SecurityMode::Encrypted).unwrap();
+
+        let phone = UdpSocket::bind("127.0.0.1:0").unwrap();
+        phone.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+
+        let code = engine.security_snapshot().pairing_code;
+        let (x, pa) = spake2_client_start(&code);
+        let client_nonce = random_nonce_16();
+        let init = encode_auth_frame(&AuthControlMsg::PairInit {
+            device_id: "dev-always".into(),
+            device_name: "Pixel".into(),
+            client_pub_hex: hex_encode(&pa),
+            client_nonce_hex: hex_encode(&client_nonce),
+        })
+        .unwrap();
+        phone.send_to(&init, udp_addr).unwrap();
+        let mut rbuf = [0u8; 2048];
+        let (n, _) = phone.recv_from(&mut rbuf).unwrap();
+        let AuthControlMsg::PairChallenge {
+            pair_id,
+            server_pub_hex,
+            server_nonce_hex,
+        } = parse_auth_frame(&rbuf[..n]).unwrap()
+        else {
+            panic!("expected PairChallenge");
+        };
+        let cli = spake2_client_finish(
+            &code,
+            &x,
+            &pa,
+            &hex_decode(&server_pub_hex).unwrap(),
+            "dev-always",
+            "Pixel",
+            &client_nonce,
+            &hex_decode(&server_nonce_hex).unwrap(),
+        )
+        .unwrap();
+        let verify = encode_auth_frame(&AuthControlMsg::PairVerify {
+            pair_id: pair_id.clone(),
+            proof_hex: hex_encode(&cli.client_proof),
+        })
+        .unwrap();
+        phone.send_to(&verify, udp_addr).unwrap();
+        let (n, _) = phone.recv_from(&mut rbuf).unwrap();
+        assert!(matches!(
+            parse_auth_frame(&rbuf[..n]).unwrap(),
+            AuthControlMsg::PairResult { status, .. } if status == "pending_approval"
+        ));
+
+        engine
+            .approve_pending_device(&pair_id, TrustDuration::Always)
+            .unwrap();
+        let (n, _) = phone.recv_from(&mut rbuf).unwrap();
+        let AuthControlMsg::PairResult { session_id, .. } = parse_auth_frame(&rbuf[..n]).unwrap()
+        else {
+            panic!("expected PairResult");
+        };
+        let sid = session_id.unwrap();
+
+        let ds1 = InputPacket {
+            buttons: CanonicalButton::North.mask() as u16,
+            sequence: 1,
+            ..Default::default()
+        };
+        let enc1 = encrypt_with_key(&cli.session_key, sid, 1, DIR_PHONE_TO_PC, &ds1.to_bytes()).unwrap();
+        phone.send_to(&enc1, udp_addr).unwrap();
+        thread::sleep(Duration::from_millis(60));
+        assert!(engine.snapshot().connected);
+        assert!(mock_probe.last_state().unwrap().is_pressed(CanonicalButton::North));
+
+        // Redundant set_security_mode(Encrypted) when already Encrypted must NOT kick active session!
+        engine.set_security_mode(SecurityMode::Encrypted).unwrap();
+        let ds2 = InputPacket {
+            buttons: CanonicalButton::East.mask() as u16,
+            sequence: 2,
+            ..Default::default()
+        };
+        let enc2 = encrypt_with_key(&cli.session_key, sid, 2, DIR_PHONE_TO_PC, &ds2.to_bytes()).unwrap();
+        phone.send_to(&enc2, udp_addr).unwrap();
+        thread::sleep(Duration::from_millis(60));
+        assert!(engine.snapshot().connected);
+        assert!(mock_probe.last_state().unwrap().is_pressed(CanonicalButton::East));
+
+        // Revoking active device immediately disconnects it, sends encrypted disconnect frame, and centers backend.
+        assert!(engine.revoke_device("dev-always").unwrap());
+        thread::sleep(Duration::from_millis(60));
+        assert!(!engine.snapshot().connected);
+        assert_eq!(mock_probe.last_state().unwrap(), CanonicalState::default());
+
+        let (n, _) = phone.recv_from(&mut rbuf).unwrap();
+        let hdr = parse_encrypted_header(&rbuf[..n]).unwrap();
+        let pt = decrypt_with_key(
+            &cli.session_key,
+            sid,
+            hdr.counter,
+            DIR_PC_TO_PHONE,
+            &rbuf[..ENC_HEADER_LEN],
+            &rbuf[ENC_HEADER_LEN..ENC_HEADER_LEN + hdr.cipher_len],
+        )
+        .unwrap();
+        assert!(matches!(
+            parse_auth_frame(&pt).unwrap(),
+            AuthControlMsg::AuthResult { status, .. } if status == "disconnected"
+        ));
+
+        drop(engine);
+        let _ = std::fs::remove_file(trust_file);
+    }
+
+    #[test]
+    fn disconnect_after_imu_in_same_batch_resets_backend_and_clears_connection() {
+        let net_cfg = NetConfig {
+            udp_bind: SocketAddr::from(([127, 0, 0, 1], 0)),
+            tcp_bind: SocketAddr::from(([127, 0, 0, 1], 0)),
+            discovery_port: None,
+            idle_timeout: Duration::from_secs(5),
+        };
+        let (net, _unused_rx) = NetHandle::start(net_cfg).expect("bind");
+        let (tx, rx) = mpsc::channel();
+        let mock = MockBackend::new(TargetKind::XboxSeries);
+        let mock_probe = mock.clone();
+        let engine = CoreEngine::start_with_parts(net, rx, Box::new(mock), MappingProfile::default());
+
+        let client = ClientAddr {
+            addr: SocketAddr::from(([127, 0, 0, 1], 45000)),
+            transport: TransportKind::Udp,
+        };
+        tx.send(NetEvent::Input {
+            packet: InputPacket {
+                buttons: CanonicalButton::South.mask() as u16,
+                lx: 15000,
+                sequence: 1,
+                ..Default::default()
+            },
+            client,
+        })
+        .unwrap();
+        thread::sleep(Duration::from_millis(40));
+        assert!(engine.snapshot().connected);
+        assert!(mock_probe.last_state().unwrap().is_pressed(CanonicalButton::South));
+
+        // Enqueue IMU right before ClientDisconnected so both drain in the same worker batch.
+        tx.send(NetEvent::Control {
+            packet: ControlPacket::Imu {
+                gyro_x: 100,
+                gyro_y: -50,
+                gyro_z: 25,
+                accel_x: 0,
+                accel_y: 0,
+                accel_z: 1000,
+                sequence: 2,
+            },
+            client,
+        })
+        .unwrap();
+        tx.send(NetEvent::ClientDisconnected).unwrap();
+
+        thread::sleep(Duration::from_millis(60));
+        let snap = engine.snapshot();
+        assert!(!snap.connected, "disconnect must override same-batch IMU update");
+        assert!(snap.client.is_none());
+        assert_eq!(snap.latest_state, CanonicalState::default());
+        assert_eq!(mock_probe.last_state().unwrap(), CanonicalState::default());
+
         drop(engine);
     }
 }

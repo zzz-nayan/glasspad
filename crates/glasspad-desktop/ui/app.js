@@ -394,7 +394,8 @@ function escapeHtml(str) {
     .replaceAll("&", "&amp;")
     .replaceAll("<", "&lt;")
     .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;");
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#39;");
 }
 
 function renderTrustedDevices(sec) {
@@ -534,7 +535,11 @@ function renderSecurity(status) {
   if (isEncrypted) {
     pairingCodeDisplay.textContent = formatCode(sec.pairing_code);
     codeExpiryText.textContent = `Expires in ${formatCountdown(sec.code_expires_in_secs)}`;
-    pairEndpointText.textContent = `${status.lan_ip}:${status.port}`;
+    const hostDisplay =
+      status.lan_ip && status.lan_ip.includes(":") && !status.lan_ip.startsWith("[")
+        ? `[${status.lan_ip}]`
+        : status.lan_ip;
+    pairEndpointText.textContent = `${hostDisplay}:${status.port}`;
     currentPairUri = sec.pair_uri || "";
     if (sec.qr_svg && sec.qr_svg !== lastQrSvg) {
       lastQrSvg = sec.qr_svg;

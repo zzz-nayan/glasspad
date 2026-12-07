@@ -136,6 +136,11 @@ class ControllerSession(
         onDisconnected = { err ->
             mainHandler.post {
                 imuEngine.stop()
+                synchronized(stateLock) {
+                    gamepadState = GamepadState()
+                    paddleMask = 0
+                }
+                transport.updateState(GamepadState())
                 isConnecting = false
                 isConnected = false
                 isEncryptedConnection = false
@@ -143,6 +148,15 @@ class ControllerSession(
                 awaitingApproval = false
                 if (err != null) {
                     connectionError = err
+                }
+            }
+        },
+        onRemoteModeChanged = { mode ->
+            mainHandler.post {
+                hostSecurityMode = when (mode.lowercase()) {
+                    "encrypted" -> HostSecurityMode.ENCRYPTED
+                    "free" -> HostSecurityMode.FREE
+                    else -> hostSecurityMode
                 }
             }
         },

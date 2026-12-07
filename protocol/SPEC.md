@@ -63,7 +63,7 @@ Reserved framing header for future capabilities (handshake, ping/pong RTT, IMU g
 |-------------|------|------|-------|-------------|
 | `0..2`      | 2    | `[u8; 2]` | Magic | `0x47, 0x50` (`"GP"`) |
 | `2`         | 1    | `u8` | Version | Protocol extension version (`0x01`) |
-| `3`         | 1    | `u8` | Kind | `0x01` = Ping/Pong (`4B`), `0x02` = IMU Sample (`14B`), `0x03` = Handshake (`4B`), `0x04` = Touchpad (`6B`) |
+| `3`         | 1    | `u8` | Kind | `0x01` = Ping/Pong (`4B`), `0x02` = IMU Sample (`14B`), `0x03` = Handshake (`4B`), `0x04` = Touchpad (`6B`), `0x05` = Extra Buttons (`2B`), `0x10` = Auth & Pairing JSON (`2B len + JSON`) |
 | `4..`       | N    | `[u8]` | Payload | Little-endian payload specific to `Kind` |
 
 ### Touchpad Payload (`Kind = 0x04`, 10 bytes total)
@@ -82,3 +82,62 @@ Reserved framing header for future capabilities (handshake, ping/pong RTT, IMU g
 | `4`         | 1    | `u8` | Protocol Version | `1` |
 | `5`         | 1    | `u8` | Target Hint | `0` = Auto/Keep current, `1` = Xbox (`XInput`), `2` = DualShock 4, `3` = Switch Pro, `4` = DualSense |
 | `6..8`      | 2    | `u16` | Features | Bitmask of client capabilities |
+
+### Extra Buttons / Back Paddles Payload (`Kind = 0x05`, 6 bytes total)
+
+| Byte Offset | Size | Type | Field | Description |
+|-------------|------|------|-------|-------------|
+| `4`         | 1    | `u8` | Paddles | Low 4 bits (`0..=3`) = P1..P4 back paddle bitmask (`bit 0 = P1`, `bit 1 = P2`, `bit 2 = P3`, `bit 3 = P4`) |
+| `5`         | 1    | `u8` | Reserved | `0x00` |
+
+### Auth & Pairing Control Frame (`Kind = 0x10`, variable length)
+
+Carries UTF-8 JSON control messages for Free/Encrypted mode negotiation, trusted reconnect, SPAKE2 pairing, and PC-initiated disconnects:
+
+| Byte Offset | Size | Type | Field | Description |
+|-------------|------|------|-------|-------------|
+| `0..2`      | 2    | `[u8; 2]` | Magic | `0x47, 0x50` (`"GP"`) |
+| `2`         | 1    | `u8` | Version | `0x01` |
+| `3`         | 1    | `u8` | Kind | `0x10` (`EXT_KIND_AUTH`) |
+| `4..6`      | 2    | `u16` | JsonLen | Payload byte length (`<= 4096`; larger payloads MUST be rejected, never truncated) |
+| `6..6+JsonLen` | `JsonLen` | `[u8]` | JSON | Tagged JSON object (`"type"` discriminator) |
+
+Supported `"type"` messages:
+- `auth_hello` (`device_id`, `device_name`, `client_nonce_hex`) — Client initiates session; host returns `auth_result(status="ok", mode="free")` in Free mode or `auth_challenge` in Encrypted mode.
+- `auth_challenge` (`mode`, `status`, optional `server_nonce_hex`, `server_proof_hex`, `reason`) — `status="verify"` for trusted devices (HMAC-SHA256 challenge using stored 32-byte key) or `"pair_required"`.
+- `auth_verify` (`device_id`, `proof_hex`) — Client mutual-auth HMAC proof (`"glasspad-cli"`).
+- `auth_result` (`status`, `mode`, optional `session_id`, `duration_label`, `expires_at_unix`, `reason`) — `status` is `"ok"`, `"pair_required"`, or `"disconnected"` (sent when PC switches security modes or revokes a connected device).
+- `pair_init` (`device_id`, `device_name`, `client_pub_hex`, `client_nonce_hex`) — Initiates SPAKE2 (RFC 9382 over NIST P-256) with blinded ephemeral point `pA = x*G + w*M`.
+- `pair_challenge` (`pair_id`, `server_pub_hex`, `server_nonce_hex`) — Host responds with `pB = y*G + w*N` (server confirmation MAC is withheld until `pair_verify`).
+- `pair_verify` (`pair_id`, `proof_hex`) — Client submits confirmation MAC `cA` derived from SPAKE2 transcript `TT`. Limited to 5 failed attempts per `pair_id` before invalidation + code rotation + progressive monotonic rate-limiting.
+- `pair_poll` (`pair_id`) — Client polls for approval status while awaiting PC user confirmation.
+- `pair_result` (`pair_id`, `status`, optional `session_id`, `duration_label`, `expires_at_unix`, `server_proof_hex`, `reason`) — `status` is `"pending_approval"`, `"approved"`, `"bad_code"`, `"denied"`, `"expired"`, `"free_mode"`, or `"error"`. Both `"pending_approval"` and `"approved"` include `server_proof_hex` (`cB`) so the client mutually authenticates the host before trusting the derived session key.
+
+---
+
+## 4. Encrypted Hot-Path Frame (`Phone <-> PC`) — `"GE"` (`0x47, 0x45`)
+
+In Encrypted mode, all gameplay (`"DS"`), extended control (`"GP"` kinds `0x01..=0x05`), rumble (`"RM"`), and active-session disconnect frames are wrapped inside an AES-256-GCM encrypted `"GE"` frame:
+
+| Byte Offset | Size | Type | Field | Description |
+|-------------|------|------|-------|-------------|
+| `0..2`      | 2    | `[u8; 2]` | Magic | `0x47, 0x45` (`"GE"`) |
+| `2..6`      | 4    | `u32` | Session ID | Non-zero active session identifier issued upon `auth_result`/`pair_result` |
+| `6..14`     | 8    | `u64` | Counter | Strictly positive (`>= 1`) per-direction monotonic counter |
+| `14..16`    | 2    | `u16` | CipherLen | Length of `Ciphertext + Tag` in bytes (`>= 16`) |
+| `16..16+CipherLen` | `CipherLen` | `[u8]` | AEAD Payload | AES-256-GCM ciphertext followed by 16-byte authentication tag |
+
+### Nonce, AAD, and Replay Protection
+
+- **Key**: 256-bit session key derived via SPAKE2 (`SHA-256("glasspad-session-v2" || Ke || client_nonce || server_nonce)`).
+- **12-byte GCM Nonce**: `direction_tag(4) || counter_le(8)`, where `direction_tag` is `"P2PC"` (`0x50, 0x32, 0x50, 0x43`) for Phone -> PC and `"PC2P"` (`0x50, 0x43, 0x32, 0x50`) for PC -> Phone.
+- **AAD**: Exact 16-byte `"GE"` frame header (`bytes 0..16`).
+- **Replay Window**: 64-packet sliding bitmask (`counter >= 1`) checked read-only before decryption and updated **only after** AES-256-GCM tag verification succeeds.
+
+---
+
+## 5. Pairing QR URI Format
+
+`glasspad://pair?host=<host>&port=<port>&code=<6_digits>`
+
+- IPv6 `<host>` values are enclosed in square brackets (e.g., `host=[fe80::1]`).

@@ -33,6 +33,7 @@ class SocketTransport(
     private val onPairingCompleted: (sessionKeyHex: String, durationLabel: String) -> Unit = { _, _ -> },
     private val onPairingError: (error: String) -> Unit = {},
     private val onDisconnected: (error: String?) -> Unit = {},
+    private val onRemoteModeChanged: (mode: String) -> Unit = {},
 ) {
     private val running = AtomicBoolean(false)
     private val connectionGen = AtomicLong(0L)
@@ -131,6 +132,7 @@ class SocketTransport(
         var errorMsg: String? = null
         var suppressDisconnectErr = false
         var socket: DatagramSocket? = null
+        val disconnectErr = AtomicReference<String?>(null)
         try {
             val cleanHost = host.trim()
             if (cleanHost.isEmpty()) {
@@ -230,7 +232,7 @@ class SocketTransport(
             onConnected(crypto != null)
 
             val rxThread = thread(isDaemon = true, name = "glasspad-udp-rx-$gen") {
-                val rxBuf = ByteArray(512)
+                val rxBuf = ByteArray(4608)
                 val rxPkt = DatagramPacket(rxBuf, rxBuf.size)
                 while (isActiveSession(gen) && !udp.isClosed) {
                     rxPkt.length = rxBuf.size
@@ -242,9 +244,41 @@ class SocketTransport(
                             PacketEncoder.decodeRumble(pt, pt.size)?.let { (l, s) ->
                                 onRumble(l, s)
                             }
+                            PacketEncoder.decodeAuthFrame(pt, pt.size)?.let { auth ->
+                                if (auth.optString("type") == "auth_result" &&
+                                    auth.optString("status") == "disconnected"
+                                ) {
+                                    val mode = PacketEncoder.optCleanString(auth, "mode").orEmpty()
+                                    if (mode.isNotEmpty() && isActiveSession(gen)) {
+                                        onRemoteModeChanged(mode)
+                                    }
+                                    val reason = PacketEncoder.optCleanString(auth, "reason")
+                                        ?: "Disconnected by PC"
+                                    disconnectErr.compareAndSet(null, reason)
+                                    running.set(false)
+                                    udp.close()
+                                    break
+                                }
+                            }
                         } else {
                             PacketEncoder.decodeRumble(rxBuf, len)?.let { (l, s) ->
                                 onRumble(l, s)
+                            }
+                            PacketEncoder.decodeAuthFrame(rxBuf, len)?.let { auth ->
+                                if (auth.optString("type") == "auth_result" &&
+                                    auth.optString("status") == "disconnected"
+                                ) {
+                                    val mode = PacketEncoder.optCleanString(auth, "mode").orEmpty()
+                                    if (mode.isNotEmpty() && isActiveSession(gen)) {
+                                        onRemoteModeChanged(mode)
+                                    }
+                                    val reason = PacketEncoder.optCleanString(auth, "reason")
+                                        ?: "Disconnected by PC"
+                                    disconnectErr.compareAndSet(null, reason)
+                                    running.set(false)
+                                    udp.close()
+                                    break
+                                }
                             }
                         }
                     } catch (_: SocketTimeoutException) {
@@ -301,11 +335,13 @@ class SocketTransport(
                 udp.close()
             } catch (_: Throwable) {}
             rxThread.join(200)
+            disconnectErr.get()?.let { errorMsg = it }
         } catch (t: Throwable) {
             if (!suppressDisconnectErr && isActiveSession(gen)) {
                 errorMsg = t.message ?: "UDP error"
             }
         } finally {
+            disconnectErr.get()?.let { errorMsg = it }
             try {
                 socket?.close()
             } catch (_: Throwable) {}
@@ -333,6 +369,7 @@ class SocketTransport(
         var errorMsg: String? = null
         var suppressDisconnectErr = false
         var socket: Socket? = null
+        val disconnectErr = AtomicReference<String?>(null)
         try {
             val cleanHost = host.trim().ifEmpty { "127.0.0.1" }
             val tcp = Socket()
@@ -407,49 +444,98 @@ class SocketTransport(
                 return
             }
 
-            tcp.soTimeout = 0
+            tcp.soTimeout = 250
             onConnected(crypto != null)
 
             val rxThread = thread(isDaemon = true, name = "glasspad-tcp-rx-$gen") {
-                val hdr2 = ByteArray(2)
+                val input = tcp.getInputStream()
                 while (isActiveSession(gen) && !tcp.isClosed) {
+                    val b0 = try {
+                        input.read()
+                    } catch (_: SocketTimeoutException) {
+                        continue
+                    } catch (_: Throwable) {
+                        break
+                    }
+                    if (b0 < 0) {
+                        break
+                    }
                     val ok = runCatching {
-                        dataIn.readFully(hdr2)
-                        if (hdr2[0] == 0x52.toByte() && hdr2[1] == 0x4D.toByte()) {
+                        val b1 = dataIn.readUnsignedByte()
+                        val h0 = b0.toByte()
+                        val h1 = b1.toByte()
+                        if (h0 == 0x52.toByte() && h1 == 0x4D.toByte()) {
                             val motors = ByteArray(2)
                             dataIn.readFully(motors)
                             if (crypto == null) {
                                 onRumble(motors[0].toInt() and 0xFF, motors[1].toInt() and 0xFF)
                             }
-                        } else if (hdr2[0] == CryptoEngine.ENC_MAGIC[0] && hdr2[1] == CryptoEngine.ENC_MAGIC[1]) {
+                        } else if (h0 == CryptoEngine.ENC_MAGIC[0] && h1 == CryptoEngine.ENC_MAGIC[1]) {
                             val rest = ByteArray(CryptoEngine.ENC_HEADER_LEN - 2)
                             dataIn.readFully(rest)
                             val cipherLen = ((rest[12].toInt() and 0xFF) or ((rest[13].toInt() and 0xFF) shl 8))
-                            if (cipherLen < CryptoEngine.AES_GCM_TAG_LEN || cipherLen > 4096) {
+                            val maxEncCipherLen = PacketEncoder.MAX_AUTH_JSON_LEN + 6 + CryptoEngine.AES_GCM_TAG_LEN
+                            if (cipherLen < CryptoEngine.AES_GCM_TAG_LEN || cipherLen > maxEncCipherLen) {
                                 return@runCatching false
                             }
                             val body = ByteArray(cipherLen)
                             dataIn.readFully(body)
                             val full = ByteArray(CryptoEngine.ENC_HEADER_LEN + cipherLen)
-                            full[0] = hdr2[0]
-                            full[1] = hdr2[1]
+                            full[0] = h0
+                            full[1] = h1
                             System.arraycopy(rest, 0, full, 2, rest.size)
                             System.arraycopy(body, 0, full, CryptoEngine.ENC_HEADER_LEN, body.size)
                             crypto?.decryptFrame(full, full.size)?.let { pt ->
                                 PacketEncoder.decodeRumble(pt, pt.size)?.let { (l, s) ->
                                     onRumble(l, s)
                                 }
+                                PacketEncoder.decodeAuthFrame(pt, pt.size)?.let { auth ->
+                                    if (auth.optString("type") == "auth_result" &&
+                                        auth.optString("status") == "disconnected"
+                                    ) {
+                                        val mode = PacketEncoder.optCleanString(auth, "mode").orEmpty()
+                                        if (mode.isNotEmpty() && isActiveSession(gen)) {
+                                            onRemoteModeChanged(mode)
+                                        }
+                                        val reason = PacketEncoder.optCleanString(auth, "reason")
+                                            ?: "Disconnected by PC"
+                                        disconnectErr.compareAndSet(null, reason)
+                                        running.set(false)
+                                        return@runCatching false
+                                    }
+                                }
                             }
-                        } else if (hdr2[0] == 0x47.toByte() && hdr2[1] == 0x50.toByte()) {
+                        } else if (h0 == 0x47.toByte() && h1 == 0x50.toByte()) {
                             val ext = ByteArray(2)
                             dataIn.readFully(ext)
+                            if (ext[0] != 0x01.toByte()) {
+                                return@runCatching false
+                            }
                             if (ext[1] == PacketEncoder.EXT_KIND_AUTH) {
                                 val lb = ByteArray(2)
                                 dataIn.readFully(lb)
                                 val jl = ((lb[0].toInt() and 0xFF) or ((lb[1].toInt() and 0xFF) shl 8))
-                                    .coerceAtMost(PacketEncoder.MAX_AUTH_JSON_LEN)
+                                if (jl > PacketEncoder.MAX_AUTH_JSON_LEN) {
+                                    return@runCatching false
+                                }
                                 val payload = ByteArray(jl)
                                 dataIn.readFully(payload)
+                                if (crypto == null) {
+                                    val auth = JSONObject(String(payload, Charsets.UTF_8))
+                                    if (auth.optString("type") == "auth_result" &&
+                                        auth.optString("status") == "disconnected"
+                                    ) {
+                                        val mode = PacketEncoder.optCleanString(auth, "mode").orEmpty()
+                                        if (mode.isNotEmpty() && isActiveSession(gen)) {
+                                            onRemoteModeChanged(mode)
+                                        }
+                                        val reason = PacketEncoder.optCleanString(auth, "reason")
+                                            ?: "Disconnected by PC"
+                                        disconnectErr.compareAndSet(null, reason)
+                                        running.set(false)
+                                        return@runCatching false
+                                    }
+                                }
                             } else {
                                 val skipLen = extPayloadSize(ext[1]) ?: return@runCatching false
                                 val skip = ByteArray(skipLen)
@@ -462,45 +548,64 @@ class SocketTransport(
                     }.getOrDefault(false)
                     if (!ok) break
                 }
+                if (isActiveSession(gen)) {
+                    running.set(false)
+                }
+                if (disconnectErr.get() != null) {
+                    try {
+                        tcp.close()
+                    } catch (_: Throwable) {}
+                }
             }
 
             val txPlain = ByteArray(PacketEncoder.INPUT_PACKET_LEN)
             var ticks = 0
-            while (isActiveSession(gen)) {
-                if (ticks % 250 == 0) {
-                    val hsPlain = PacketEncoder.encodeHandshake(activeTargetHint.get().toByte())
-                    val hsWire = crypto?.encryptFrame(hsPlain) ?: hsPlain
-                    out.write(hsWire)
-                    out.flush()
-                }
-                var flushedCtrl = false
-                while (true) {
-                    val ctrl = controlQueue.poll() ?: break
-                    val wire = crypto?.encryptFrame(ctrl) ?: ctrl
+            try {
+                while (isActiveSession(gen)) {
+                    if (ticks % 250 == 0) {
+                        val hsPlain = PacketEncoder.encodeHandshake(activeTargetHint.get().toByte())
+                        val hsWire = crypto?.encryptFrame(hsPlain) ?: hsPlain
+                        out.write(hsWire)
+                        out.flush()
+                    }
+                    var flushedCtrl = false
+                    while (true) {
+                        val ctrl = controlQueue.poll() ?: break
+                        val wire = crypto?.encryptFrame(ctrl) ?: ctrl
+                        out.write(wire)
+                        flushedCtrl = true
+                    }
+                    if (flushedCtrl) {
+                        out.flush()
+                    }
+                    val s = seq.getAndIncrement()
+                    PacketEncoder.encodeInput(latestState.get(), s, txPlain)
+                    val wire = crypto?.encryptFrame(txPlain) ?: txPlain
                     out.write(wire)
-                    flushedCtrl = true
-                }
-                if (flushedCtrl) {
                     out.flush()
+                    ticks++
+                    Thread.sleep(4)
                 }
-                val s = seq.getAndIncrement()
-                PacketEncoder.encodeInput(latestState.get(), s, txPlain)
-                val wire = crypto?.encryptFrame(txPlain) ?: txPlain
-                out.write(wire)
-                out.flush()
-                ticks++
-                Thread.sleep(4)
+            } catch (t: Throwable) {
+                // Allow rxThread a brief window to finish reading any buffered disconnect frame
+                // before tearing down the socket or reporting a generic transport error.
+                rxThread.join(250)
+                if (disconnectErr.get() == null && !suppressDisconnectErr && isActiveSession(gen)) {
+                    errorMsg = t.message ?: "USB ADB connection closed by PC"
+                }
             }
 
             try {
                 tcp.close()
             } catch (_: Throwable) {}
             rxThread.join(200)
+            disconnectErr.get()?.let { errorMsg = it }
         } catch (t: Throwable) {
             if (!suppressDisconnectErr && isActiveSession(gen)) {
                 errorMsg = "USB ADB unreachable on $host:$port — enable USB ADB on PC"
             }
         } finally {
+            disconnectErr.get()?.let { errorMsg = it }
             try {
                 socket?.close()
             } catch (_: Throwable) {}
@@ -634,8 +739,9 @@ class SocketTransport(
         recvAuth: (Int) -> JSONObject?,
         onNeedsStop: () -> Unit,
     ): PairOutcome {
-        val kp = CryptoEngine.generateEphemeralP256()
-        val clientPubHex = CryptoEngine.toHex(CryptoEngine.publicKeyToSec1Bytes(kp))
+        val trimmedCode = pairingCode.trim()
+        val spakeStart = CryptoEngine.spake2ClientStart(trimmedCode)
+        val clientPubHex = CryptoEngine.toHex(spakeStart.clientPubBytes)
         val clientNonce = CryptoEngine.randomNonce16()
         val initObj = JSONObject()
             .put("type", "pair_init")
@@ -666,24 +772,32 @@ class SocketTransport(
         }
 
         val pairId = challenge.optString("pair_id")
-        val serverPubBytes = CryptoEngine.fromHex(challenge.optString("server_pub_hex"))
-        val serverNonce = CryptoEngine.fromHex(challenge.optString("server_nonce_hex"))
-        val sharedSecret = CryptoEngine.computeEcdhSharedSecret(kp, serverPubBytes)
-        val sessionKey = CryptoEngine.deriveSessionKey(sharedSecret, clientNonce, serverNonce)
-
-        val proof = CryptoEngine.computePairCodeHmac(
-            pairingCode.trim(),
-            sharedSecret,
-            clientNonce,
-            serverNonce,
-            deviceId,
-            deviceName,
-        )
+        val spake = runCatching {
+            val serverPubBytes = CryptoEngine.fromHex(challenge.optString("server_pub_hex"))
+            val serverNonce = CryptoEngine.fromHex(challenge.optString("server_nonce_hex"))
+            CryptoEngine.spake2ClientFinish(
+                code = trimmedCode,
+                scalarX = spakeStart.scalarX,
+                clientPubBytes = spakeStart.clientPubBytes,
+                serverPubBytes = serverPubBytes,
+                deviceId = deviceId,
+                deviceName = deviceName,
+                clientNonce = clientNonce,
+                serverNonce = serverNonce,
+            )
+        }.getOrElse {
+            onNeedsStop()
+            if (isActiveSession(gen)) {
+                onPairingError("Invalid pairing challenge from PC")
+            }
+            return PairOutcome.Failed
+        }
+        val sessionKey = spake.sessionKey
 
         val verifyObj = JSONObject()
             .put("type", "pair_verify")
             .put("pair_id", pairId)
-            .put("proof_hex", CryptoEngine.toHex(proof))
+            .put("proof_hex", CryptoEngine.toHex(spake.clientProof))
 
         var res: JSONObject? = null
         for (attempt in 0 until 2) {
@@ -700,16 +814,27 @@ class SocketTransport(
             return PairOutcome.Failed
         }
 
+        var serverAuthenticated = false
+        fun verifyServerProof(msg: JSONObject): Boolean {
+            if (serverAuthenticated) return true
+            val hex = PacketEncoder.optCleanString(msg, "server_proof_hex") ?: return false
+            val bytes = runCatching { CryptoEngine.fromHex(hex) }.getOrNull() ?: return false
+            val ok = CryptoEngine.constantTimeEquals(bytes, spake.expectedServerProof)
+            if (ok) serverAuthenticated = true
+            return ok
+        }
+
         var notifiedWaiting = false
         val waitStart = System.currentTimeMillis()
         while (isActiveSession(gen)) {
-            val status = res?.optString("status") ?: ""
+            val currentRes = res
+            val status = currentRes?.optString("status") ?: ""
             when (status) {
                 "free_mode" -> return PairOutcome.FreeModeOk
                 "bad_code" -> {
                     onNeedsStop()
                     onPairingError(
-                        res?.let { PacketEncoder.optCleanString(it, "reason") }
+                        currentRes?.let { PacketEncoder.optCleanString(it, "reason") }
                             ?: "Invalid pairing code",
                     )
                     return PairOutcome.Failed
@@ -717,26 +842,38 @@ class SocketTransport(
                 "denied", "expired", "error" -> {
                     onNeedsStop()
                     onPairingError(
-                        res?.let { PacketEncoder.optCleanString(it, "reason") }
+                        currentRes?.let { PacketEncoder.optCleanString(it, "reason") }
                             ?: "Connection rejected on PC",
                     )
                     return PairOutcome.Failed
                 }
                 "approved" -> {
-                    val sid = res?.optLong("session_id", 0L)?.toInt() ?: 0
+                    if (currentRes == null || !verifyServerProof(currentRes)) {
+                        onNeedsStop()
+                        onPairingError("PC authentication failed — pairing rejected")
+                        return PairOutcome.Failed
+                    }
+                    val sid = currentRes.optLong("session_id", 0L).toInt()
                     if (sid == 0) {
                         onNeedsStop()
                         onPairingError("Invalid session ID returned")
                         return PairOutcome.Failed
                     }
-                    val durLabel = res?.let { PacketEncoder.optCleanString(it, "duration_label") } ?: ""
+                    val durLabel = PacketEncoder.optCleanString(currentRes, "duration_label") ?: ""
                     onPairingCompleted(CryptoEngine.toHex(sessionKey), durLabel)
                     return PairOutcome.EncryptedOk(SessionCrypto(sid, sessionKey))
                 }
                 "pending_approval", "" -> {
-                    if (status == "pending_approval" && !notifiedWaiting) {
-                        notifiedWaiting = true
-                        onAwaitingApproval()
+                    if (status == "pending_approval") {
+                        if (currentRes == null || !verifyServerProof(currentRes)) {
+                            onNeedsStop()
+                            onPairingError("PC authentication failed — pairing rejected")
+                            return PairOutcome.Failed
+                        }
+                        if (!notifiedWaiting) {
+                            notifiedWaiting = true
+                            onAwaitingApproval()
+                        }
                     }
                     if (System.currentTimeMillis() - waitStart > 180_000L) {
                         onNeedsStop()

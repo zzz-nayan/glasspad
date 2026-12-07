@@ -1,8 +1,8 @@
 package dev.nayan.glasspad.ui
 
-import android.app.Activity
 import android.content.pm.ActivityInfo
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.LocalActivity
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -23,13 +23,13 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
@@ -52,8 +52,22 @@ fun GlasspadApp(session: ControllerSession) {
     var activeTab by remember { mutableStateOf(MainTab.HOME) }
     var inController by remember { mutableStateOf(false) }
     var controllerEditMode by remember { mutableStateOf(false) }
-    val activity = LocalContext.current as? Activity
+    var wasConnectedInPad by remember { mutableStateOf(false) }
+    val activity = LocalActivity.current
     val view = LocalView.current
+
+    LaunchedEffect(inController, session.isConnected, session.isConnecting, session.pairingRequired, session.connectionError) {
+        if (!inController || controllerEditMode) {
+            wasConnectedInPad = false
+            return@LaunchedEffect
+        }
+        if (session.isConnected) {
+            wasConnectedInPad = true
+        } else if (session.pairingRequired || (wasConnectedInPad && !session.isConnecting)) {
+            wasConnectedInPad = false
+            inController = false
+        }
+    }
 
     DisposableEffect(inController, activity, view) {
         activity?.requestedOrientation = if (inController) {

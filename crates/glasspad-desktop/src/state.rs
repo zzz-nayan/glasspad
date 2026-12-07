@@ -411,6 +411,18 @@ impl DesktopState {
                     let mut store = TrustStore::load_or_default(&guard.trust_path);
                     store.set_mode(sec_mode).map_err(|e| e.to_string())?;
                 }
+                if guard
+                    .last_error
+                    .as_deref()
+                    .map(|e| e.starts_with("Trust store corrupted"))
+                    .unwrap_or(false)
+                {
+                    guard.last_error = if guard.dry_run {
+                        Some("ViGEmBus driver not detected; running in dry-run monitor mode".to_string())
+                    } else {
+                        None
+                    };
+                }
             }
 
             apply_profile_locked(&guard);
@@ -534,7 +546,7 @@ impl DesktopState {
     pub fn set_security_mode(&self, mode: &str) -> Result<StatusPayload, String> {
         let parsed = parse_security_mode(mode)?;
         {
-            let guard = self.inner.lock().map_err(|_| "state lock poisoned".to_string())?;
+            let mut guard = self.inner.lock().map_err(|_| "state lock poisoned".to_string())?;
             if let Some(engine) = guard.engine.as_ref() {
                 engine
                     .set_security_mode(parsed)
@@ -542,6 +554,18 @@ impl DesktopState {
             } else {
                 let mut store = TrustStore::load_or_default(&guard.trust_path);
                 store.set_mode(parsed).map_err(|e| e.to_string())?;
+            }
+            if guard
+                .last_error
+                .as_deref()
+                .map(|e| e.starts_with("Trust store corrupted"))
+                .unwrap_or(false)
+            {
+                guard.last_error = if guard.dry_run {
+                    Some("ViGEmBus driver not detected; running in dry-run monitor mode".to_string())
+                } else {
+                    None
+                };
             }
         }
         Ok(self.status())
@@ -553,7 +577,7 @@ impl DesktopState {
             if let Some(engine) = guard.engine.as_ref() {
                 engine.rotate_pairing_code();
             } else {
-                guard.fallback_pairing.rotate_code(now_unix_secs());
+                guard.fallback_pairing.rotate_code();
             }
         }
         Ok(self.status())
@@ -598,7 +622,7 @@ impl DesktopState {
                     .set_device_enabled(device_id, enabled)
                     .map_err(|e| e.to_string())?;
             } else {
-                let mut store = TrustStore::load_or_default(&guard.trust_path);
+                let mut store = TrustStore::load(&guard.trust_path).map_err(|e| e.to_string())?;
                 store
                     .set_enabled(device_id, enabled)
                     .map_err(|e| e.to_string())?;
@@ -622,7 +646,7 @@ impl DesktopState {
                     .set_device_duration(device_id, duration)
                     .map_err(|e| e.to_string())?;
             } else {
-                let mut store = TrustStore::load_or_default(&guard.trust_path);
+                let mut store = TrustStore::load(&guard.trust_path).map_err(|e| e.to_string())?;
                 store
                     .set_duration(device_id, duration, now_unix_secs())
                     .map_err(|e| e.to_string())?;
@@ -637,7 +661,7 @@ impl DesktopState {
             if let Some(engine) = guard.engine.as_ref() {
                 engine.revoke_device(device_id).map_err(|e| e.to_string())?;
             } else {
-                let mut store = TrustStore::load_or_default(&guard.trust_path);
+                let mut store = TrustStore::load(&guard.trust_path).map_err(|e| e.to_string())?;
                 store.revoke(device_id).map_err(|e| e.to_string())?;
             }
         }
@@ -840,7 +864,9 @@ fn start_engine_locked(guard: &mut DesktopInner) -> Result<(), String> {
                 guard.vigem_ready = true;
                 guard.dry_run = false;
                 guard.port_conflict = false;
-                guard.last_error = None;
+                guard.last_error = engine.trust_store_error().map(|e| {
+                    format!("Trust store corrupted ({e}); locked in Encrypted mode for safety.")
+                });
                 guard.engine = Some(engine);
                 return Ok(());
             }
@@ -888,7 +914,10 @@ fn start_engine_locked(guard: &mut DesktopInner) -> Result<(), String> {
     guard.vigem_ready = false;
     guard.dry_run = true;
     guard.port_conflict = false;
-    guard.last_error = fallback_notice;
+    guard.last_error = engine
+        .trust_store_error()
+        .map(|e| format!("Trust store corrupted ({e}); locked in Encrypted mode for safety."))
+        .or(fallback_notice);
     guard.engine = Some(engine);
     Ok(())
 }
@@ -896,11 +925,11 @@ fn start_engine_locked(guard: &mut DesktopInner) -> Result<(), String> {
 fn fallback_security_snapshot(guard: &mut DesktopInner, lan_ip: &str) -> SecuritySnapshot {
     let now = now_unix_secs();
     let store = TrustStore::load_or_default(&guard.trust_path);
-    guard.fallback_pairing.ensure_fresh_code(now);
-    guard.fallback_pairing.prune(now);
+    guard.fallback_pairing.ensure_fresh_code();
+    guard.fallback_pairing.prune();
     let mode = store.mode();
     let pairing_code = guard.fallback_pairing.code().to_string();
-    let code_expires_in_secs = guard.fallback_pairing.code_expires_in_secs(now);
+    let code_expires_in_secs = guard.fallback_pairing.code_expires_in_secs();
     let pair_uri = guard.fallback_pairing.pair_uri(Some(lan_ip), guard.port);
     let qr_svg = guard.fallback_pairing.qr_svg(Some(lan_ip), guard.port);
     let trusted_devices = store.list_public(now, &[]);
@@ -1300,6 +1329,40 @@ mod tests {
         let err = state.set_port(80).unwrap_err();
         assert!(err.contains("1024"));
         assert_eq!(state.status().port, DEFAULT_LISTEN_PORT);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn corrupted_trust_store_fails_closed_to_encrypted_in_desktop_state() {
+        let dir = temp_dir("corrupt_trust");
+        let trust_file = dir.join("trusted_devices.json");
+        fs::write(&trust_file, "{corrupt json").unwrap();
+        let free_port = find_free_port();
+        let settings_file = dir.join("settings.json");
+        let seed = PersistedSettings {
+            port: free_port,
+            ..Default::default()
+        };
+        fs::write(&settings_file, serde_json::to_string(&seed).unwrap()).unwrap();
+
+        let state = DesktopState::new_unstarted(Some(settings_file), trust_file, true);
+        state.start_engine().expect("engine starts fail-closed");
+        let st = state.status();
+        assert_eq!(st.security.mode, SecurityMode::Encrypted);
+        assert!(st.security.trusted_devices.is_empty());
+        assert!(st.last_error.unwrap_or_default().contains("Trust store corrupted"));
+
+        let reset = state.set_security_mode("encrypted").expect("explicit mode reset succeeds");
+        assert_eq!(reset.security.mode, SecurityMode::Encrypted);
+        assert!(
+            !reset
+                .last_error
+                .as_deref()
+                .unwrap_or("")
+                .contains("Trust store corrupted")
+        );
+
+        state.shutdown();
         let _ = fs::remove_dir_all(&dir);
     }
 }

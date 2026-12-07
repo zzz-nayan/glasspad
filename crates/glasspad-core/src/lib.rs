@@ -27,8 +27,10 @@ pub use protocol::{
     MAX_AUTH_JSON_LEN, RUMBLE_MAGIC, RUMBLE_PACKET_LEN,
 };
 pub use security::{
-    format_duration_human, now_unix_secs, parse_duration_str, PairPollResolution, PairingManager,
-    PendingApproval, PendingApprovalInfo, SecurityError, SecurityMode, SessionCipher,
-    TrustDuration, TrustStore, TrustedDevice, TrustedDeviceInfo, DIR_PC_TO_PHONE,
-    DIR_PHONE_TO_PC, ENC_HEADER_LEN, ENC_MAGIC,
+    format_duration_human, now_unix_secs, parse_duration_str, sanitize_device_name,
+    spake2_client_finish, spake2_client_start, validate_device_id, PairPollResolution,
+    PairVerifyOutcome, PairingManager, PendingApproval, PendingApprovalInfo, SecurityError,
+    SecurityMode, SessionCipher, TrustDuration, TrustStore, TrustedDevice, TrustedDeviceInfo,
+    DIR_PC_TO_PHONE, DIR_PHONE_TO_PC, ENC_HEADER_LEN, ENC_MAGIC,
+    MAX_PAIR_VERIFY_ATTEMPTS_PER_ID, PAIR_RATE_REFRESH_WINDOW,
 };

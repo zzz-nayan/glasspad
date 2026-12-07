@@ -27,6 +27,8 @@ pub enum ParseError {
     UnknownExtKind(u8),
     #[error("invalid auth control json payload")]
     InvalidAuthPayload,
+    #[error("auth control json payload too large: {actual} bytes (max {max})")]
+    AuthPayloadTooLarge { actual: usize, max: usize },
 }
 
 /// Zero-copy-parsed 16-byte little-endian input packet (`Phone -> PC`).
@@ -188,19 +190,27 @@ pub enum AuthControlMsg {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expires_at_unix: Option<u64>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        server_proof_hex: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         reason: Option<String>,
     },
 }
 
-pub fn encode_auth_frame(msg: &AuthControlMsg) -> Result<Vec<u8>, serde_json::Error> {
-    let json = serde_json::to_vec(msg)?;
-    let len = (json.len().min(MAX_AUTH_JSON_LEN)) as u16;
-    let mut out = Vec::with_capacity(6 + len as usize);
+pub fn encode_auth_frame(msg: &AuthControlMsg) -> Result<Vec<u8>, ParseError> {
+    let json = serde_json::to_vec(msg).map_err(|_| ParseError::InvalidAuthPayload)?;
+    if json.len() > MAX_AUTH_JSON_LEN {
+        return Err(ParseError::AuthPayloadTooLarge {
+            actual: json.len(),
+            max: MAX_AUTH_JSON_LEN,
+        });
+    }
+    let len = json.len() as u16;
+    let mut out = Vec::with_capacity(6 + json.len());
     out.extend_from_slice(&EXT_MAGIC);
     out.push(EXT_VERSION);
     out.push(EXT_KIND_AUTH);
     out.extend_from_slice(&len.to_le_bytes());
-    out.extend_from_slice(&json[..len as usize]);
+    out.extend_from_slice(&json);
     Ok(out)
 }
 
@@ -221,7 +231,7 @@ pub fn parse_auth_frame(buf: &[u8]) -> Result<AuthControlMsg, ParseError> {
         return Err(ParseError::UnknownExtKind(buf[3]));
     }
     let json_len = u16::from_le_bytes([buf[4], buf[5]]) as usize;
-    if json_len > MAX_AUTH_JSON_LEN || buf.len() < 6 + json_len {
+    if json_len > MAX_AUTH_JSON_LEN || buf.len() != 6 + json_len {
         return Err(ParseError::InvalidLength {
             expected: 6 + json_len,
             actual: buf.len(),
@@ -567,5 +577,16 @@ mod tests {
         legacy_frame.extend_from_slice(&(legacy.len() as u16).to_le_bytes());
         legacy_frame.extend_from_slice(legacy);
         assert_eq!(parse_auth_frame(&legacy_frame), Ok(msg));
+    }
+
+    #[test]
+    fn encode_auth_frame_rejects_oversized_payload_instead_of_truncating() {
+        let oversized = AuthControlMsg::AuthHello {
+            device_id: "dev-1".to_string(),
+            device_name: "A".repeat(MAX_AUTH_JSON_LEN + 64),
+            client_nonce_hex: "00".repeat(16),
+        };
+        let err = encode_auth_frame(&oversized).unwrap_err();
+        assert!(matches!(err, ParseError::AuthPayloadTooLarge { .. }));
     }
 }

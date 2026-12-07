@@ -78,6 +78,12 @@ pub fn execute(args: RunArgs) -> Result<(), String> {
     let mut last_printed_code = String::new();
     let initial_sec = engine.security_snapshot();
 
+    if let Some(err) = engine.trust_store_error() {
+        if !args.json {
+            eprintln!("Warning: trust store failed to load ({err}); failing closed to Encrypted mode.");
+        }
+    }
+
     if !args.json {
         println!(
             "Glasspad listening on UDP {} & TCP {}{}",

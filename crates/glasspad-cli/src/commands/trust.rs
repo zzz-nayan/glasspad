@@ -4,10 +4,27 @@ use crate::cli::TrustAction;
 
 pub fn execute(action: TrustAction) -> Result<(), String> {
     let path = TrustStore::default_path();
-    let mut store = TrustStore::load_or_default(&path);
     let now = now_unix_secs();
 
+    if let TrustAction::Mode { mode } = action {
+        let mut store = TrustStore::load_or_default(&path);
+        let m: SecurityMode = mode.into();
+        store.set_mode(m).map_err(|e| e.to_string())?;
+        println!(
+            "Security mode saved as: {}",
+            match m {
+                SecurityMode::Free => "free",
+                SecurityMode::Encrypted => "encrypted",
+            }
+        );
+        return Ok(());
+    }
+
+    let mut store = TrustStore::load(&path)
+        .map_err(|e| format!("Failed to load trust store `{}`: {e}", path.display()))?;
+
     match action {
+        TrustAction::Mode { .. } => unreachable!(),
         TrustAction::List => {
             let mode_str = match store.mode() {
                 SecurityMode::Free => "free (open network access)",
@@ -46,18 +63,6 @@ pub fn execute(action: TrustAction) -> Result<(), String> {
                     );
                 }
             }
-            Ok(())
-        }
-        TrustAction::Mode { mode } => {
-            let m: SecurityMode = mode.into();
-            store.set_mode(m).map_err(|e| e.to_string())?;
-            println!(
-                "Security mode saved as: {}",
-                match m {
-                    SecurityMode::Free => "free",
-                    SecurityMode::Encrypted => "encrypted",
-                }
-            );
             Ok(())
         }
         TrustAction::Enable { device_id } => {
